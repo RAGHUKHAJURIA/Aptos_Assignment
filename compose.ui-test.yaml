@@ -1,0 +1,53 @@
+services:
+  api1:
+    environment:
+      SCENARIO_FIXTURES: "1"
+  api2:
+    environment:
+      SCENARIO_FIXTURES: "1"
+  reviewer:
+    image: aptos-p1-reviewer:test
+    build:
+      context: ./ui
+      dockerfile: Dockerfile
+    environment:
+      PORT: "8080"
+      API_A_URL: http://api1:3000
+      API_B_URL: http://api2:3000
+    ports: ["127.0.0.1:3110:8080"]
+    depends_on:
+      api1:
+        condition: service_healthy
+      api2:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+  review-seed:
+    image: aptos-p1-test:local
+    build: .
+    command: ["node", "harness/seed-review.js"]
+    environment:
+      DATABASE_URL: postgres://aptos_test:aptos_test_password@db:5432/aptos_phase1_test
+      PHASE1_TEST: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+      payment:
+        condition: service_healthy
+  playwright:
+    image: aptos-p1-reviewer-e2e:local
+    build:
+      context: ./ui
+      dockerfile: Dockerfile.e2e
+    environment:
+      REVIEWER_URL: http://reviewer:8080
+    depends_on:
+      reviewer:
+        condition: service_healthy
+      review-seed:
+        condition: service_completed_successfully

@@ -1,0 +1,13 @@
+services:
+  ui-smoke:
+    image: aptos-p1-reviewer-e2e:local
+    build:
+      context: ./ui
+      dockerfile: Dockerfile.e2e
+    environment:
+      REVIEWER_URL: http://reviewer:8080
+      RUN_CLEAN_STACK: "1"
+    command: ["npm", "run", "e2e", "--", "e2e/clean-stack.spec.js"]
+    depends_on:
+      reviewer:
+        condition: service_healthy

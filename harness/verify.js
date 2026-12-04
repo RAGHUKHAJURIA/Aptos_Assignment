@@ -22,7 +22,7 @@ try {
   for (const url of urls.split(',')) await poll(async () => {
     try { return (await fetch(url + '/ready', { signal: AbortSignal.timeout(1000) })).ok; } catch { return false; }
   });
-  const phase1=['test/unit.test.js','test/worker.test.js','test/integration.test.js','test/readiness.test.js'];
+  const phase1=['test/unit.test.js','test/worker.test.js','test/integration.test.js','test/readiness.test.js','test/review.test.js'];
   const phase2=['test/checkout.test.js','test/recovery.test.js'];
   const phase3=['test/allocation.unit.test.js','test/allocation.integration.test.js','test/comparison.test.js'];
   const files=process.argv.includes('--crash')?['test/recovery.test.js']:

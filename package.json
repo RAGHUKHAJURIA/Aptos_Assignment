@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
     "migrate": "node src/migrate.js",
     "seed": "node harness/seed.js",
     "test": "node harness/verify.js",
@@ -23,6 +24,7 @@
   },
   "dependencies": {
     "express": "^5.1.0",
+    "nodemon": "^3.1.14",
     "pg": "^8.16.3"
   }
 }

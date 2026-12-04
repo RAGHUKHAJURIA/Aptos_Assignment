@@ -71,7 +71,7 @@ async function runRequiredRegressions() {
   const tests=Number(/# tests (\d+)/.exec(output)?.[1]);
   const skipped=Number(/# skipped (\d+)/.exec(output)?.[1]);
   const failed=Number(/# fail (\d+)/.exec(output)?.[1]);
-  if(code!==0 || tests!==45 || skipped!==0 || failed!==0)
+  if(code!==0 || tests!==48 || skipped!==0 || failed!==0)
     throw new Error(`Required regressions incomplete: exit=${code}, tests=${tests}, skipped=${skipped}, failed=${failed}`);
   return {tests,skipped,failed};
 }

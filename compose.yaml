@@ -54,6 +54,9 @@ services:
   api1:
     <<: *app
     ports: ["127.0.0.1:${API1_PORT:-3001}:3000"]
+    depends_on:
+      seed:
+        condition: service_completed_successfully
     healthcheck: &api-health
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 2s
@@ -63,11 +66,37 @@ services:
   api2:
     <<: *app
     ports: ["127.0.0.1:${API2_PORT:-3002}:3000"]
+    depends_on:
+      seed:
+        condition: service_completed_successfully
     healthcheck: *api-health
     stop_grace_period: 40s
+  reviewer:
+    image: aptos-p1-reviewer:local
+    build:
+      context: ./ui
+      dockerfile: Dockerfile
+      args:
+        VITE_API1_PORT: ${API1_PORT:-3001}
+        VITE_API2_PORT: ${API2_PORT:-3002}
+    environment:
+      PORT: "8080"
+      API_A_URL: http://api1:3000
+      API_B_URL: http://api2:3000
+    ports: ["127.0.0.1:${REVIEWER_PORT:-3100}:8080"]
+    depends_on:
+      api1:
+        condition: service_healthy
+      api2:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    stop_grace_period: 10s
   seed:
     <<: *app
-    profiles: ["tools"]
     command: ["node", "harness/seed.js"]
   check:
     <<: *app

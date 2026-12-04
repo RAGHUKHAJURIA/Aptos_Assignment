@@ -88,15 +88,15 @@ def draw_section(pdf, number, title, items):
     pdf.setFont("Helvetica", 8)
     pdf.setFillColor(colors.HexColor("#5c6874"))
     pdf.drawString(MARGIN, 25, "Aptos P1 | design draft for owner review")
-    pdf.drawRightString(PAGE_WIDTH - MARGIN, 25, f"Page {number} of 12")
+    pdf.drawRightString(PAGE_WIDTH - MARGIN, 25, f"Page {number} of 2")
     pdf.showPage()
 
 
 source = SOURCE.read_text(encoding="utf-8")
+source = source[source.index("<!-- PAGE -->") + len("<!-- PAGE -->"):]
 sections = source.split("<!-- PAGE -->")
-if len(sections) != 12:
-    raise ValueError(f"Expected 12 deliberate pages, found {len(sections)}")
-sections[0] = sections[0][sections[0].index("## Page 1"):]
+if len(sections) != 2:
+    raise ValueError(f"Expected two deliberate pages, found {len(sections)}")
 pdf = canvas.Canvas(str(OUTPUT), pagesize=A4, pageCompression=1)
 pdf.setTitle("Aptos P1 design document")
 pdf.setAuthor("Aman Kundal - draft requiring owner review")

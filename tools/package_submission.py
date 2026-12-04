@@ -8,10 +8,10 @@ DESTINATION = ROOT / "AmanKundal_P1.zip"
 FOLDER = "AmanKundal_P1"
 ROOT_FILES = {
     ".dockerignore", ".gitignore", "Dockerfile", "README.md", "consistency.md",
-    "compose.yaml", "compose.test.yaml", "package.json", "package-lock.json",
+    "compose.yaml", "compose.test.yaml", "compose.ui-test.yaml", "compose.ui-smoke.yaml", "package.json", "package-lock.json",
 }
-DIRECTORIES = ("src", "migrations", "harness", "test", "docs", "tools")
-EXCLUDED_PARTS = {"__pycache__", "node_modules", ".git", ".local-pg", "verification"}
+DIRECTORIES = ("src", "migrations", "harness", "test", "docs", "tools", "ui")
+EXCLUDED_PARTS = {"__pycache__", "node_modules", ".git", ".local-pg", "verification", "dist", "test-results", "playwright-report", ".vite"}
 
 
 files = [ROOT / name for name in sorted(ROOT_FILES)]

@@ -7,15 +7,14 @@ Two Express API replicas share PostgreSQL inventory, reservations, durable check
 Prerequisite: a Docker Compose v2-compatible runtime running Linux containers. No host Node.js, PostgreSQL, cloud account, or API keys are required. The first build needs internet access to pull images and npm packages.
 
 ```sh
-docker compose up
+docker compose up --build
 ```
 
-PostgreSQL becomes healthy, the dedicated migration service applies pending migrations, and the payment service initializes its independent schema. Both APIs start from the same image after migrations succeed and payment is healthy. The migration service exiting successfully is expected. Use `docker compose up --build` to force a rebuild. Migrations are tracked in `schema_migrations` and serialized by a transaction-scoped advisory lock. Migration 003 adds distances and backfills existing nodes without resetting stock or orders. Neither PostgreSQL nor payment publishes a host port.
+That one command starts PostgreSQL, migrations, the durable payment mock, the repeat-safe demo seed, both API replicas, and the reviewer UI. The APIs wait for the seed to complete; the seed waits for PostgreSQL, migrations, and payment readiness. The migration and seed services exiting successfully is expected. Migrations are tracked in `schema_migrations` and serialized by a transaction-scoped advisory lock. Migration 003 adds distances and backfills existing nodes without resetting stock or orders. The seed inserts missing demo rows only; it never resets inventory, reservations, or orders. Neither PostgreSQL nor payment publishes a host port.
 
-In another terminal:
+Once `docker compose` reports that the APIs and reviewer are healthy, use:
 
 ```sh
-docker compose run --rm seed
 curl http://localhost:3001/ready
 curl http://localhost:3002/ready
 ```
@@ -23,7 +22,11 @@ curl http://localhost:3002/ready
 Both readiness requests return `200 {"ready":true}` after confirming migration 003 and the provider's readiness. An unavailable database, incomplete migration, or unavailable provider returns `503 {"ready":false}`. PostgreSQL has no published host port. API ports are bound to localhost.
 `API1_PORT` and `API2_PORT` can override the default host ports 3001 and 3002 for a second Compose project. For example, set them to 3101 and 3102 before `docker compose -p aptos-clean up --build -d`; the container ports remain 3000.
 
-The seed creates NODE-A and NODE-B, with SKU-A and SKU-B. NODE-A has three SKU-A units, two protected by safety stock; NODE-B has ten, one protected. Seeding again preserves existing inventory and reservations.
+This working copy has an ignored local `.env` setting API ports to 3401 and 3402 because the earlier demo project is already using 3001 and 3002. The reviewer reads these build-time port values too, so its direct curl and replica labels stay accurate. A fresh checkout without this local override uses the documented default ports.
+
+The React reviewer console is at **http://localhost:3100**. Direct replica APIs remain available at **http://localhost:3001** and **http://localhost:3002**. Override the UI host port with `REVIEWER_PORT`. The console uses fixed same-origin proxy paths `/api/a` and `/api/b`; these map only to the two configured API containers and the documented API routes.
+
+The automatic seed creates NODE-A and NODE-B, with SKU-A and SKU-B. NODE-A has three SKU-A units, two protected by safety stock; NODE-B has ten, one protected. It also seeds their DEFAULT destination distances. Seeding again preserves existing inventory and reservations. To run it manually after startup, use `docker compose run --rm seed`; that remains safe to repeat.
 
 Create a reservation, then replay it through the other replica (POSIX shell examples):
 
@@ -57,6 +60,53 @@ curl -i http://localhost:3002/checkout \
 
 Approval returns `201 {"orderId":"...","shipments":[{"nodeId":"...","skuId":"...","quantity":2}]}`. Normal demo payments have the assessment's random decline/ambiguity mix, so a terminal business failure is also possible. Replay always returns the original terminal result.
 
+## Reviewer console walkthrough
+
+Open **http://localhost:3100** after `docker compose up --build`. The header checks readiness through both replicas. Start at Reserve & Checkout, search `SKU-A`, add a quantity, and reserve on Replica A. The console displays the request key, reservation ID, held node/SKU lines, database expiry countdown, and live stock. Select Replica B for checkout; the persisted order state, payment result, shipment allocation, and state events appear below. The entire normal walkthrough takes under a minute. The countdown is informational; the database worker releases expired holds.
+
+Inventory shows all rows with server-side search and 100-row pages. It refreshes only while the page is visible and has a manual refresh. API Explorer offers readiness, inventory, reservation, and checkout templates; it restricts paths to supported API routes, copies a direct API curl command or JSON body, and can replay the same method/body/key through the other replica. Request history is kept in the current browser tab only.
+
+The console adds read-only endpoints `GET /inventory?limit=100&offset=0&q=SKU-A`, `GET /reservations/{uuid}`, and `GET /orders/{uuid}`. Inventory returns initial, available, safety stock, sellable, reserved and sold counters plus a database refresh timestamp. Reservation and order views read persisted state, expiry, held lines, shipments, and checkout events. Inventory accepts optional `nodeId` and `skuId`; `limit` is capped at 200, `offset` at 100,000, and invalid filters return a documented 400 JSON error. Order and reservation reads return 404 for unknown UUIDs and never expose provider credentials or test-control records.
+
+For a repeatable browser smoke against the ordinary demo (without enabling test controls), run the command below after starting and seeding Compose. It launches a temporary Playwright container on the same Compose network, reserves `SKU-A` through Replica A, then checks out through Replica B:
+
+```sh
+docker compose -p aptos-p1-demo -f compose.yaml -f compose.ui-smoke.yaml run --build --rm ui-smoke
+```
+
+In Windows PowerShell, use `curl.exe` (PowerShell's `curl` alias is different). For example:
+
+```powershell
+curl.exe -i http://localhost:3001/reservations `
+  -H "Content-Type: application/json" `
+  -H "Idempotency-Key: ps-cart-1" `
+  --data-raw '{"lines":[{"skuId":"SKU-A","quantity":1}]}'
+
+curl.exe -i http://localhost:3002/checkout `
+  -H "Content-Type: application/json" `
+  -H "Idempotency-Key: ps-checkout-1" `
+  --data-raw '{"reservationId":"PASTE-RESERVATION-UUID"}'
+```
+
+In Postman, use `POST http://localhost:3001/reservations`, add `Content-Type: application/json` and `Idempotency-Key` headers, then use the documented cart JSON. Copy the returned reservation UUID into `POST http://localhost:3002/checkout` with a new idempotency key. `GET http://localhost:3001/inventory` and the reservation/order status routes are also available directly.
+
+### Guided deterministic scenarios
+
+Successful checkout, abandoned holds, safety stock, cross-replica replay, and ordinary randomized payment outcomes use the normal stack and its real endpoints. The normal payment mock chooses its assessment outcomes randomly. To enable deterministic decline, both ambiguity cases, last-unit approval, refund compensation, and the W1/S7/W2 inventory fixture, launch a separate guarded scenario project:
+
+```sh
+docker compose -p aptos-review-scenarios -f compose.test.yaml -f compose.ui-test.yaml up --build -d reviewer
+docker compose -p aptos-review-scenarios -f compose.test.yaml -f compose.ui-test.yaml run --rm review-seed
+```
+
+Open **http://localhost:3110**. The scenario project uses a disposable test database and mounts test controls only on its API services. `harness/seed-review.js` adds dedicated REVIEW fixtures without truncating or resetting inventory. Scenario controls are a test-only route that exists only with `SCENARIO_FIXTURES=1` and a database named `aptos_phase1_test` or its generated suffix; it is absent from the ordinary compose project. Permanent-failure walkthroughs use their own `REVIEW-COMP` SKU and node, and reset only that reservation's held nodes before applying the fault so another cart is unaffected. UI actions still create reservations and checkouts through the real public routes. The timeout scenarios hold provider lookup pending until you click Resolve, making PAYMENT_UNKNOWN and its protected reservation visible. The abandonment walk-through requires waiting for the normal five-minute TTL. Stop or reset only this disposable scenario project with:
+
+```sh
+docker compose -p aptos-review-scenarios -f compose.test.yaml -f compose.ui-test.yaml down --volumes
+```
+
+Replica SIGKILL and 5,000-call load are deliberately CLI-only; their buttons show exact commands and recorded results. `docker compose -p aptos-p1-tests -f compose.test.yaml -f compose.ui-test.yaml run --build --rm playwright` runs browser tests against Compose, including checkout, inventory, replay, decline, payment ambiguity, refund, W2 allocation, mobile navigation, and unavailable-replica display. Backend regressions remain independent: `docker compose -p aptos-p1-tests -f compose.test.yaml run --build --rm tests`.
+
 ### Phase 3 allocation
 
 Existing checkout requests use destination `DEFAULT`; no new API field is required. `node_distances` stores finite, nonnegative kilometres for each destination and node. Migration 003 explicitly gives preexisting nodes 100 km. On a clean database, the demo seed sets NODE-A to 10 km and NODE-B to 40 km; rerunning the seed preserves an existing distance. New fixture nodes must receive distances. A missing distance is an error, never zero.
@@ -86,7 +136,6 @@ To **delete this project's disposable demo data** and start over:
 ```sh
 docker compose down --volumes
 docker compose up --build
-docker compose run --rm seed
 ```
 
 ## Quick regression and full acceptance checks
@@ -99,6 +148,18 @@ docker compose -p aptos-p1-tests -f compose.test.yaml down --volumes
 ```
 
 The first command returns the suite's exit status. It starts the migrated database, durable payment mock, and both replicas, then runs the built-in Node test runner and invariant checker, including the real process-kill recovery test. Run the cleanup command after collecting the result. Do not combine the normal and test Compose files with multiple `-f` arguments.
+
+The UI has separate local build and helper tests (`cd ui && npm ci && npm run build && npm test`). Run the deterministic browser scenarios in a dedicated isolated project; reset only that disposable test project before and after the run so every scenario starts with fresh fixtures:
+
+```sh
+docker compose -p aptos-p1-ui-tests -f compose.test.yaml -f compose.ui-test.yaml down --volumes
+docker compose -p aptos-p1-ui-tests -f compose.test.yaml -f compose.ui-test.yaml run --build --rm playwright
+docker compose -p aptos-p1-ui-tests -f compose.test.yaml -f compose.ui-test.yaml down --volumes
+```
+
+To smoke-test the ordinary seeded demo UI, start the main stack with `docker compose up --build`, then run `docker compose -p aptos-p1-demo -f compose.yaml -f compose.ui-smoke.yaml run --build --rm ui-smoke`. This single browser test reserves through Replica A and checks out through Replica B; a normal payment decline is accepted as a valid terminal outcome.
+
+On 2026-12-04, the reviewer UI verification passed: `npm ci`, `npm run build`, and `npm test` (4 UI helper tests); the isolated Compose browser suite passed 10/10 scenarios with no uncaught page errors or unexpected console errors; and the ordinary-stack Compose browser smoke passed 1/1. The backend regression suite passed 48/48 after adding the three read-endpoint tests. A fresh one-command `docker compose up --build -d` started PostgreSQL, migrations, payment, the automatic seed, both APIs, and the reviewer. This workspace uses API ports 3401/3402 and UI port 3100 to coexist with the earlier demo. Both APIs and the UI were healthy; a repeated startup reran the seed while preserving a live held reservation; the invariant checker passed. A direct API walkthrough reserved on A and checked out on B to a `CONFIRMED` order. The recorded 5,000-call acceptance figures below are from the earlier Phase 4 run and are labeled as recorded results; the full 5,000-call/six-minute acceptance workload was not rerun as part of this UI change.
 
 Run only the synchronized provider-commit/SIGKILL recovery check with `docker compose -p aptos-p1-tests -f compose.test.yaml run --build --rm tests npm run verify:crash`. Run Phase 1, 2, or 3 checks with `npm run verify:phase1`, `verify:phase2`, or `verify:phase3` after `tests` in the same Compose command.
 
@@ -282,6 +343,6 @@ The standalone benchmark evaluated eight feasible carts and excluded one infeasi
 
 Known limits: `DEFAULT` is a seeded destination rather than a customer address; 100 km is the documented migration distance for existing nodes. A long provider outage can retain checkout-owned stock until its outcome becomes definitive. The provider shares a database server with the application but commits independently; real payments would need authenticated external reconciliation. The subset search can return a feasible plan without proof at its state bound. With another week, I would add operational alerts for long `PAYMENT_UNKNOWN` leases, destination ingestion, a larger optimization fixture pack, and independent load hosts. The 5,000-call composition is deliberate under the 1,200-unit stock cap.
 
-The 12-page [design document](docs/Aptos_P1_Design.pdf) and its [editable source](docs/design.md) describe the boundaries and trade-offs. Page 12 flags decisions for Aman to review before submitting; the document does not claim his approval.
+The two-page [design document](docs/Aptos_P1_Design.pdf) and its [editable source](docs/design.md) describe the boundaries and trade-offs. Page 2 flags decisions for Aman to review before submitting; the document does not claim his approval.
 
 Earlier verification notes are preserved in [Phase 1–3 history](docs/phase1-3-verification-history.md).
