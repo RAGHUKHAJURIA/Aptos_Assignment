@@ -26,6 +26,8 @@ This working copy has an ignored local `.env` setting API ports to 3401 and 3402
 
 The React reviewer console is at **http://localhost:3100**. Direct replica APIs remain available at **http://localhost:3001** and **http://localhost:3002**. Override the UI host port with `REVIEWER_PORT`. The console uses fixed same-origin proxy paths `/api/a` and `/api/b`; these map only to the two configured API containers and the documented API routes.
 
+The replica ports serve JSON APIs. Their bare `/` routes identify Replica A or B and list the main API paths; they do not serve the reviewer UI. Use `/ready` or `/inventory` for a direct API response. In this working copy, the replica ports are 3401 and 3402 because of the local `.env` override.
+
 The automatic seed creates NODE-A and NODE-B, with SKU-A and SKU-B. NODE-A has three SKU-A units, two protected by safety stock; NODE-B has ten, one protected. It also seeds their DEFAULT destination distances. Seeding again preserves existing inventory and reservations. To run it manually after startup, use `docker compose run --rm seed`; that remains safe to repeat.
 
 Create a reservation, then replay it through the other replica (POSIX shell examples):

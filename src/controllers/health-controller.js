@@ -1,4 +1,11 @@
 import { jsonView } from '../views/json-view.js';
+export function describeReplica(_req,res) {
+  res.json({
+    service:'Aptos Inventory API',
+    replica:process.env.REPLICA_NAME || process.env.REPLICA_ID || 'local',
+    routes:{readiness:'GET /ready',inventory:'GET /inventory',reserve:'POST /reservations',checkout:'POST /checkout'}
+  });
+}
 export function createHealthController(pool) {
   return async function getReadiness(req,res) {
     try {

@@ -2,7 +2,7 @@ name: aptos-p1
 x-app: &app
   image: aptos-p1:local
   build: .
-  environment:
+  environment: &app-environment
     DATABASE_URL: postgres://aptos_local:aptos_local_password@db:5432/aptos_local
     PAYMENT_URL: http://payment:4000
   depends_on:
@@ -53,6 +53,9 @@ services:
         condition: service_healthy
   api1:
     <<: *app
+    environment:
+      <<: *app-environment
+      REPLICA_NAME: Replica A
     ports: ["127.0.0.1:${API1_PORT:-3001}:3000"]
     depends_on:
       seed:
@@ -65,6 +68,9 @@ services:
     stop_grace_period: 40s
   api2:
     <<: *app
+    environment:
+      <<: *app-environment
+      REPLICA_NAME: Replica B
     ports: ["127.0.0.1:${API2_PORT:-3002}:3000"]
     depends_on:
       seed:
