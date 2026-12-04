@@ -13,45 +13,114 @@ Wait for healthy services. Open:
 | Address | Purpose |
 | --- | --- |
 | <http://localhost:3100> | React reviewer console |
-| <http://localhost:3001> | Replica A, JSON API |
-| <http://localhost:3002> | Replica B, JSON API |
+| <http://localhost:3401> (fresh checkout: 3001) | Replica A, JSON API |
+| <http://localhost:3402> (fresh checkout: 3002) | Replica B, JSON API |
 
-The API root (`/`) identifies the replica; it does not display the UI. Check both with `curl.exe http://localhost:3001/ready` and `curl.exe http://localhost:3002/ready`; each should return `{"ready":true}`. Visit `/inventory` on either API port for seeded stock. An ignored local `.env` may override `API1_PORT`, `API2_PORT`, or `REVIEWER_PORT`; check it if ports differ. PostgreSQL and the payment mock have no published host ports.
+The API root (`/`) identifies the replica; it does not display the UI. A fresh checkout uses ports **3001/3002**; this working copy's ignored `.env` uses **3401/3402**. Check this machine with `curl.exe http://localhost:3401/ready` and `curl.exe http://localhost:3402/ready`; both return `{"ready":true}`. The commands below discover the active ports using `docker compose port`. Visit `/inventory` on either API port for seeded stock. `API1_PORT`, `API2_PORT`, and `REVIEWER_PORT` can override defaults. PostgreSQL and the payment mock have no published host ports.
 
 `docker compose down` stops the stack and **keeps stock and orders**. `docker compose down --volumes` deletes this Compose project's data; use it only for disposable data. Startup seeds missing demo rows but never resets existing counters. To add missing demo rows again: `docker compose run --rm seed`.
 
-## Try the real APIs (PowerShell or Postman)
+## Available APIs
 
-The demo has `SKU-A` and `SKU-B` at `NODE-A` and `NODE-B`. Initially `NODE-A/SKU-A` has 3 available, 2 safety stock, so only **1 sellable**; `NODE-B/SKU-A` has 10 available, 1 safety stock, so **9 sellable**. Stock will differ after other requests. Every `POST` needs an `Idempotency-Key`; generate a fresh key for each new operation.
+Both API replicas have the same routes and share one database. The UI is separate. Every normal `POST` requires a fresh `Idempotency-Key` for a new operation; reusing the **same key and body** replays the result, while changing the body under that key returns `409 IDEMPOTENCY_CONFLICT`.
 
-```powershell
-$a = 'http://localhost:3001'; $b = 'http://localhost:3002'
-$cartKey = 'cart-' + [guid]::NewGuid().ToString()
-$cart = '{"lines":[{"skuId":"SKU-A","quantity":2},{"skuId":"SKU-B","quantity":1}]}'
-$hold = Invoke-RestMethod "$a/reservations" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$cartKey} -Body $cart
-$hold | ConvertTo-Json -Depth 8
+| Method and path | One-line use |
+| --- | --- |
+| `GET /` | Identify the replica and list its main routes. |
+| `GET /ready` | Check whether that replica can use the migrated database and payment mock. |
+| `GET /inventory` | Read live stock, sellable quantities, and totals; optional `skuId`, `nodeId`, `q`, `limit` (1–200), and `offset`. |
+| `POST /reservations` | Atomically hold a cart for five minutes; returns `201` with `reservationId` or `409 OUT_OF_STOCK`. |
+| `GET /reservations/{id}` | Read a reservation's persisted state, expiry, held lines, and linked order. |
+| `POST /checkout` | Claim a held reservation, resolve payment, and confirm shipments or return a business failure. |
+| `GET /orders/{id}` | Read an order's persisted payment state, shipment lines, and timeline. |
+| `GET /health` **on UI port** | Check the React UI server; this is separate from API `/ready`. |
+
+The normal demo has `SKU-A` and `SKU-B` at `NODE-A` and `NODE-B`. Stock changes after each write. The ordinary payment mock randomly approves, declines (15%), or produces an ambiguous timeout (5%) for a new charge ID. A final checkout may return `201` with `orderId` and `shipments`, or `409` with an `error.code`. If it returns `503 CHECKOUT_PENDING` or the connection drops, retry with the **same checkout key**. The persisted order ID can also be read through `GET /reservations/{id}`.
+
+### Call every normal route from Linux/macOS (Bash)
+
+Run `docker compose up --build` first. `docker compose port` picks up either the default ports or local `.env` overrides. Copy the `reservationId` and order ID from the responses into the two placeholders.
+
+```bash
+A="http://$(docker compose port api1 3000)"
+B="http://$(docker compose port api2 3000)"
+curl -i "$A/"                                # replica identity
+curl -i "$A/ready"; curl -i "$B/ready"       # both replicas
+curl -i "$A/inventory?skuId=SKU-B&limit=10&offset=0"
+curl -i http://localhost:3100/health        # UI server
+
+reserve_key="reserve-$(date +%s)-$$"
+cart='{"lines":[{"skuId":"SKU-B","quantity":1}]}'
+curl -i "$A/reservations" -H 'Content-Type: application/json' -H "Idempotency-Key: $reserve_key" -d "$cart"
+curl -i "$B/reservations" -H 'Content-Type: application/json' -H "Idempotency-Key: $reserve_key" -d "$cart"  # replay
+
+RID='PASTE-reservationId-FROM-201-RESPONSE'
+curl -i "$B/reservations/$RID"
+checkout_key="checkout-$(date +%s)-$$"
+checkout_body="{\"reservationId\":\"$RID\"}"
+curl -i "$B/checkout" -H 'Content-Type: application/json' -H "Idempotency-Key: $checkout_key" -d "$checkout_body"
+curl -i "$A/checkout" -H 'Content-Type: application/json' -H "Idempotency-Key: $checkout_key" -d "$checkout_body"  # replay
+curl -i "$A/reservations/$RID"               # order.id appears here even on a decline
+OID='PASTE-orderId-FROM-201-OR-order.id-FROM-RESERVATION'
+curl -i "$B/orders/$OID"
 ```
 
-Expected: HTTP `201`, a `reservationId`, an `expiresAt` about five minutes ahead, and exact `lines` grouped by node and SKU. `SKU-A` may split across nodes. To see the HTTP status, use `Invoke-WebRequest` with the same arguments. Replay on B with the **same key and body**; it returns the same status, ID, expiry, and JSON body without another hold:
+### Call every normal route from Windows (PowerShell)
+
+PowerShell's `Invoke-RestMethod` shows JSON directly. A business `409` causes a PowerShell exception; the catch block prints its JSON error body.
 
 ```powershell
-Invoke-RestMethod "$b/reservations" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$cartKey} -Body $cart
-Invoke-RestMethod "$b/reservations/$($hold.reservationId)"
-Invoke-RestMethod "$a/inventory?skuId=SKU-A"
-```
+$apiA = 'http://' + (docker compose port api1 3000).Trim()
+$apiB = 'http://' + (docker compose port api2 3000).Trim()
+Invoke-RestMethod "$apiA/"                   # replica identity
+Invoke-RestMethod "$apiA/ready"; Invoke-RestMethod "$apiB/ready"
+Invoke-RestMethod "$apiA/inventory?skuId=SKU-B&limit=10&offset=0"
+Invoke-RestMethod 'http://localhost:3100/health'
 
-Check out before expiry. The ordinary mock randomly approves, declines (15%), or returns an ambiguous timeout (5%) for each **new** charge ID. A successful response is HTTP `201` with `orderId` and `shipments`; a decline is HTTP `409 PAYMENT_DECLINED` with released stock. An uncertain payment is reconciled before the final response. PowerShell may throw on a business `409`; its response body contains `error.code`.
+$reserveKey = 'reserve-' + [guid]::NewGuid().ToString()
+$cart = '{"lines":[{"skuId":"SKU-B","quantity":1}]}'
+$hold = Invoke-RestMethod "$apiA/reservations" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$reserveKey} -Body $cart
+$hold | ConvertTo-Json -Depth 5
+Invoke-RestMethod "$apiB/reservations" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$reserveKey} -Body $cart  # replay
+Invoke-RestMethod "$apiB/reservations/$($hold.reservationId)"
 
-```powershell
 $checkoutKey = 'checkout-' + [guid]::NewGuid().ToString()
 $checkoutBody = @{reservationId=$hold.reservationId} | ConvertTo-Json -Compress
-$result = Invoke-RestMethod "$b/checkout" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$checkoutKey} -Body $checkoutBody
-$result | ConvertTo-Json -Depth 8
-Invoke-RestMethod "$a/checkout" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$checkoutKey} -Body $checkoutBody
-Invoke-RestMethod "$a/orders/$($result.orderId)"
+try { Invoke-RestMethod "$apiB/checkout" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$checkoutKey} -Body $checkoutBody } catch { $_.ErrorDetails.Message }
+try { Invoke-RestMethod "$apiA/checkout" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$checkoutKey} -Body $checkoutBody } catch { $_.ErrorDetails.Message }  # replay
+$reservation = Invoke-RestMethod "$apiA/reservations/$($hold.reservationId)"
+$reservation
+if ($reservation.order) { Invoke-RestMethod "$apiB/orders/$($reservation.order.id)" }
 ```
 
-The second checkout call replays the exact first result and does not recharge. For deterministic approval or decline, use the isolated Scenario Lab profile below. Postman uses the same URLs, JSON bodies, and `Idempotency-Key` header. Read endpoints: `GET /`, `/ready`, `/inventory` (optional `skuId`, `nodeId`, `q`, `limit`, `offset`), `/reservations/{id}`, and `/orders/{id}`. Unknown IDs return `404`; invalid inputs return JSON errors. Changing the body under a used write key returns `409 IDEMPOTENCY_CONFLICT`.
+The second reservation or checkout `POST` targets the other replica and must return the original status and body. Use a **new key** for another cart or checkout. These commands also work in Postman with the same URL, JSON body, and `Idempotency-Key` header. Unknown record IDs return `404`; malformed IDs or query filters return `400`.
+
+### Isolated fixture-control APIs
+
+`GET /__demo/scenario` reports available deterministic payment modes. `POST /__demo/scenario` configures a **test reservation** for `approve`, `decline`, `timeout_charge`, or `timeout_no_charge`; optional `pending` and `disableHeldNodes` are booleans. These routes are absent from the normal stack and only work with the isolated scenario profile described below. The fixture-control write is test-only; the normal public write routes above require an idempotency key.
+
+After starting the isolated scenario profile and running `review-seed` (commands below), call both routes through the fixed UI proxy. Create a fresh test hold first; substitute its returned UUID:
+
+```bash
+# Linux/macOS
+curl -i http://localhost:3110/api/a/__demo/scenario
+curl -i http://localhost:3110/api/a/reservations -H 'Content-Type: application/json' -H "Idempotency-Key: demo-$(date +%s)-$$" -d '{"lines":[{"skuId":"REVIEW-COMP","quantity":1}]}'
+RID='PASTE-test-reservationId'
+curl -i http://localhost:3110/api/b/__demo/scenario -H 'Content-Type: application/json' -d "{\"reservationId\":\"$RID\",\"mode\":\"decline\"}"
+curl -i http://localhost:3110/api/a/checkout -H 'Content-Type: application/json' -H "Idempotency-Key: demo-checkout-$(date +%s)-$$" -d "{\"reservationId\":\"$RID\"}"  # expected 409 PAYMENT_DECLINED
+```
+
+```powershell
+# Windows PowerShell
+Invoke-RestMethod 'http://localhost:3110/api/a/__demo/scenario'
+$demo = Invoke-RestMethod 'http://localhost:3110/api/a/reservations' -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=('demo-' + [guid]::NewGuid())} -Body '{"lines":[{"skuId":"REVIEW-COMP","quantity":1}]}'
+$scenario = @{reservationId=$demo.reservationId;mode='decline'} | ConvertTo-Json -Compress
+Invoke-RestMethod 'http://localhost:3110/api/b/__demo/scenario' -Method Post -ContentType 'application/json' -Body $scenario
+$testCheckout = @{reservationId=$demo.reservationId} | ConvertTo-Json -Compress
+try { Invoke-RestMethod 'http://localhost:3110/api/a/checkout' -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=('demo-checkout-' + [guid]::NewGuid())} -Body $testCheckout } catch { $_.ErrorDetails.Message }  # expected PAYMENT_DECLINED
+```
+
+The UI proxies at `/api/a/*` and `/api/b/*` forward only these supported paths to the fixed replicas. PostgreSQL and the payment provider are not directly exposed; provider charge and refund routes are internal to the checkout worker and are tested through the isolated harness.
 
 ### Test with your own data
 
@@ -219,14 +288,116 @@ docker compose -p aptos-p1-accept -f compose.test.yaml run --build --rm acceptan
 
 ## Structure and completion levels
 
-| Area | Files |
-| --- | --- |
-| API entry and HTTP routes | `src/server.js`, `src/routes/`, `src/controllers/`, `src/views/` |
-| Reservation and stock transactions | `src/models/`, `src/services/`, `src/config/database.js` |
-| Checkout saga, allocation, workers | `src/services/checkout-service.js`, `src/services/allocation-service.js`, `src/workers/` |
-| Schema and deployment | `migrations/`, `compose.yaml`, `compose.test.yaml` |
-| Payment mock, fixtures, invariant and load harness | `harness/` |
-| Tests and React UI | `test/`, `ui/` |
+The complete source tree (generated data, dependencies, caches, and local `.env` omitted):
+
+```text
+Aptos_Assignment/
+├── .dockerignore
+├── .gitignore
+├── Dockerfile
+├── README.md
+├── consistency.md
+├── report.md
+├── package.json
+├── package-lock.json
+├── compose.yaml                 # normal database, payment, two APIs, React UI
+├── compose.test.yaml            # isolated backend and acceptance tests
+├── compose.ui-test.yaml         # deterministic reviewer scenarios
+├── compose.ui-smoke.yaml
+├── docs/
+│   ├── Aptos_P1_Design.pdf
+│   ├── acceptance-checklist.md
+│   ├── design.md
+│   ├── phase1-3-verification-history.md
+│   └── render_design.py
+├── migrations/
+│   ├── 001_inventory.sql
+│   ├── 002_checkout.sql
+│   └── 003_distances.sql
+├── src/
+│   ├── app.js
+│   ├── server.js
+│   ├── migrate.js
+│   ├── config/database.js
+│   ├── controllers/
+│   │   ├── checkout-controller.js
+│   │   ├── demo-scenario-controller.js
+│   │   ├── health-controller.js
+│   │   ├── reservation-controller.js
+│   │   └── review-controller.js
+│   ├── errors/
+│   │   ├── checkout-errors.js
+│   │   └── http-error.js
+│   ├── integrations/payment-client.js
+│   ├── middleware/error-handlers.js
+│   ├── models/
+│   │   ├── allocation-model.js
+│   │   ├── checkout-model.js
+│   │   ├── reservation-model.js
+│   │   └── review-model.js
+│   ├── routes/
+│   │   ├── checkout-routes.js
+│   │   ├── demo-scenario-routes.js
+│   │   ├── health-routes.js
+│   │   ├── reservation-routes.js
+│   │   └── review-routes.js
+│   ├── services/
+│   │   ├── allocation-service.js
+│   │   ├── cart-service.js
+│   │   └── checkout-service.js
+│   ├── views/json-view.js
+│   └── workers/
+│       ├── checkout-worker.js
+│       └── expiry-worker.js
+├── harness/
+│   ├── check.js
+│   ├── compare.js
+│   ├── fixtures.js
+│   ├── full-acceptance.js
+│   ├── greedy-baseline.js
+│   ├── invariants.js
+│   ├── payment-provider.js
+│   ├── processes.js
+│   ├── provider-schema.sql
+│   ├── seed.js
+│   ├── seed-review.js
+│   ├── test-controls.sql
+│   ├── verify.js
+│   └── worker-gate.js
+├── test/
+│   ├── allocation.integration.test.js
+│   ├── allocation.unit.test.js
+│   ├── checkout.test.js
+│   ├── comparison.test.js
+│   ├── integration.test.js
+│   ├── readiness.test.js
+│   ├── recovery.test.js
+│   ├── review.test.js
+│   ├── unit.test.js
+│   └── worker.test.js
+├── ui/
+│   ├── .dockerignore
+│   ├── Dockerfile
+│   ├── Dockerfile.e2e
+│   ├── index.html
+│   ├── package.json
+│   ├── package-lock.json
+│   ├── playwright.config.js
+│   ├── server.mjs               # static UI and fixed two-replica proxy
+│   ├── vite.config.js
+│   ├── e2e/
+│   │   ├── clean-stack.spec.js
+│   │   └── reviewer.spec.js
+│   └── src/
+│       ├── api.js
+│       ├── api.test.js
+│       ├── App.jsx
+│       ├── main.jsx
+│       ├── reviewer-extra.css
+│       ├── styles.css
+│       └── data/acceptance.json
+└── tools/package_submission.py
+```
 
 **Level 1:** autonomous expiry, two-replica no-oversell, decline undo, and required idempotency keys are implemented and tested above. **Level 2:** unknown-payment reconciliation, bounded allocation beating the greedy baseline, and post-`SIGKILL` recovery are implemented and tested above. **Level 3 is optional and not implemented:** hot-SKU throughput optimization and a “why this node” explanation API. The 5,000-call, 500-replay, six-minute cleanup, conservation, and split-rate checks run in the full command above.
 
