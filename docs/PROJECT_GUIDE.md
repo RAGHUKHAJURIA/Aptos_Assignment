@@ -2,7 +2,7 @@
 
 [Quick start, tests, and measured results](../README.md) · [Shared Postman collection](<https://raghukhajuria-2a1d3542-7774639.postman.co/workspace/Raghu-'s-Workspace~ce541091-950a-4107-8e43-4789b1f6427a/collection/47748803-0f7cc45d-cbc5-4e5b-bc4b-eba4e4f6031f?action=share&creator=47748803>) · [Local importable collection](../postman/Aptos-P1.postman_collection.json)
 
-Run all commands from the repository root. Start the ordinary stack with `docker compose up --build`. The UI is at <http://localhost:3100>. The API replicas are separate services; their default ports are **3001** and **3002**. This working copy's local `.env` uses **3401** and **3402**. Run `docker compose port api1 3000` and `docker compose port api2 3000` to get the active ports. PostgreSQL and the payment provider are internal to Compose.
+Run all commands from the repository root. Start the ordinary stack with `docker compose up --build`. The UI is at <http://localhost:3100>. The two separate API replicas in this working copy are at <http://localhost:3401/ready> and <http://localhost:3402/ready>. Run `docker compose port api1 3000` and `docker compose port api2 3000` if you changed local port settings. PostgreSQL and the payment provider are internal to Compose.
 
 ## Project structure
 
@@ -143,6 +143,7 @@ Use **either** API replica for every route below. In Postman set `A` to the port
 | `GET /` | Identify the replica | `http://localhost:3401/` | `200` with replica identity. |
 | `GET /ready` | Check database, migrations, provider | `http://localhost:3401/ready` and `http://localhost:3402/ready` | `200` with `ready: true` when usable. |
 | `GET /inventory` | Inspect live stock | `http://localhost:3401/inventory?skuId=SKU-B&limit=10&offset=0` | `200`; counters include initial, available, safety stock, reserved, sold, sellable. `q`, `nodeId`, `skuId`, `limit` (1–200), `offset` are optional. |
+| `GET /activity` | See recent reservations and linked orders | `http://localhost:3401/activity?limit=8` | `200` with recent reservation IDs, persisted states, and linked order IDs/states. `limit` is 1–25. |
 | `POST /reservations` | Hold a cart for five minutes | `http://localhost:3401/reservations`; header `Idempotency-Key: cart-001`; body `{"lines":[{"skuId":"SKU-B","quantity":1}]}` | `201` with a real `reservationId`, `expiresAt`, and held node/SKU lines; `409 OUT_OF_STOCK` if the whole cart cannot be held. |
 | `GET /reservations/:id` | See persisted hold and linked order | `http://localhost:3402/reservations/PASTE_REAL_RESERVATION_UUID` | `200` with state, lines, expiry, and linked order if checkout started. |
 | `POST /checkout` | Pay and confirm a held reservation | `http://localhost:3402/checkout`; header `Idempotency-Key: checkout-001`; body `{"reservationId":"PASTE_REAL_RESERVATION_UUID"}` | `201` with order ID and shipments on success; a documented business `409` on decline/failure, or retryable `503 CHECKOUT_PENDING`. |
@@ -158,6 +159,8 @@ Use **either** API replica for every route below. In Postman set `A` to the port
 3. Send **Checkout** on B with `{"reservationId":"<that UUID>"}` and a *fresh* checkout key before the five-minute expiry. A confirmed checkout returns `201`; payment is probabilistic in the normal stack, so a decline or timeout is also a real outcome.
 4. Send **Read reservation** and **Read order** with the returned ID (or `reservation.order.id`). Replay each POST with its original key/body on the other replica. Change the key for a new operation.
 
+The UI refreshes visible inventory and recent activity about every **5 seconds**. A hold or checkout sent through Postman/curl appears on Overview and Inventory without reloading. Copy its ID from `GET /activity` or the POST response, open **Reserve & Checkout → Follow an existing reservation**, and paste it to follow persisted expiry, order state, and shipments. Refresh pauses while the browser tab is hidden; the backend remains authoritative.
+
 ### Linux/macOS: every normal route with curl
 
 ```bash
@@ -166,6 +169,7 @@ B="http://$(docker compose port api2 3000)"
 curl -i "$A/"
 curl -i "$A/ready"; curl -i "$B/ready"
 curl -i "$A/inventory?skuId=SKU-B&limit=10&offset=0"
+curl -i "$A/activity?limit=8"
 curl -i http://localhost:3100/health
 
 reserve_key="reserve-$(date +%s)-$$"
@@ -192,6 +196,7 @@ $B = 'http://' + (docker compose port api2 3000).Trim()
 Invoke-RestMethod "$A/"
 Invoke-RestMethod "$A/ready"; Invoke-RestMethod "$B/ready"
 Invoke-RestMethod "$A/inventory?skuId=SKU-B&limit=10&offset=0"
+Invoke-RestMethod "$A/activity?limit=8"
 Invoke-RestMethod 'http://localhost:3100/health'
 
 $reserve = @{ Method='Post'; ContentType='application/json'

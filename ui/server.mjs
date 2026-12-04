@@ -7,7 +7,7 @@ const root=resolve(fileURLToPath(new URL('./dist/',import.meta.url)));
 const upstreams={a:process.env.API_A_URL||'http://api1:3000',b:process.env.API_B_URL||'http://api2:3000'};
 const uuid='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}';
 function allowedPath(path,method) {
-  if(method==='GET'&&['/ready','/inventory','/__demo/scenario'].includes(path))return true;
+  if(method==='GET'&&['/ready','/inventory','/activity','/__demo/scenario'].includes(path))return true;
   if(method==='POST'&&['/reservations','/checkout','/__demo/scenario'].includes(path))return true;
   return method==='GET'&&(new RegExp(`^/reservations/${uuid}$`).test(path)||new RegExp(`^/orders/${uuid}$`).test(path));
 }
@@ -18,7 +18,7 @@ function json(res,status,body) {
 }
 async function proxy(req,res,url,target) {
   if(!['GET','POST'].includes(req.method)||!allowedPath(url.pathname,req.method))return json(res,404,{error:{code:'NOT_FOUND',message:'Proxy path is not available.'}});
-  if(url.search&&url.pathname!=='/inventory')return json(res,400,{error:{code:'INVALID_QUERY',message:'Query parameters are only supported for inventory.'}});
+  if(url.search&&!['/inventory','/activity'].includes(url.pathname))return json(res,400,{error:{code:'INVALID_QUERY',message:'Query parameters are not supported for this path.'}});
   let body;
   if(req.method==='POST'){
     const chunks=[];let size=0;

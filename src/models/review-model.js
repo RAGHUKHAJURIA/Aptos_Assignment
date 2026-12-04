@@ -34,6 +34,16 @@ export async function listInventory(pool,query) {
   return {rows,total,limit,offset,summary,refreshedAt:(await pool.query('SELECT clock_timestamp() AS time')).rows[0].time.toISOString()};
 }
 
+export async function listRecentActivity(pool,query) {
+  const limit=integer(query.limit,8,1,25,'limit');
+  const rows=(await pool.query(`SELECT r.id AS "reservationId",r.state AS "reservationState",
+      r.created_at AS "createdAt",r.expires_at AS "expiresAt",
+      o.id AS "orderId",o.state AS "orderState"
+    FROM reservations r LEFT JOIN orders o ON o.reservation_id=r.id
+    ORDER BY r.created_at DESC,r.id DESC LIMIT $1`,[limit])).rows;
+  return {rows,refreshedAt:(await pool.query('SELECT clock_timestamp() AS time')).rows[0].time.toISOString()};
+}
+
 export async function getReservation(pool,id) {
   if(!uuidPattern.test(id)) throw new HttpError(400,'INVALID_ID','Reservation ID must be a UUID.');
   const row=(await pool.query(`SELECT id,state,created_at AS "createdAt",expires_at AS "expiresAt"

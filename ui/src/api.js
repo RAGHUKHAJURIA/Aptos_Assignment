@@ -9,6 +9,7 @@ export async function apiRequest(target,method,path,body,key,signal) {
   try {
     response=await fetch(`/api/${target}${path}`,{method,headers,body:body===undefined?undefined:JSON.stringify(body),signal:signal??AbortSignal.timeout(15000)});
   } catch(error) {
+    if(error.name==='AbortError') throw error;
     const wrapped=new Error(error.name==='TimeoutError'?'Request timed out. Keep the same key and retry.':`Replica could not be reached: ${error.message}`);
     wrapped.transport=true;
     throw wrapped;
@@ -17,6 +18,18 @@ export async function apiRequest(target,method,path,body,key,signal) {
   let result;
   try {result=raw?JSON.parse(raw):null;} catch {result={unparsed:raw};}
   return {status:response.status,body:result,elapsedMs:Math.round(performance.now()-started),target,method,path,key,requestBody:body};
+}
+
+// Both replicas read the same PostgreSQL state; use the survivor when one is unavailable.
+export async function readShared(path,signal) {
+  const attemptSignal=()=>signal?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000);
+  try {
+    const first=await apiRequest('a','GET',path,undefined,undefined,attemptSignal());
+    if(first.status<500) return first;
+  } catch(error) {
+    if(error.name==='AbortError') throw error;
+  }
+  return apiRequest('b','GET',path,undefined,undefined,attemptSignal());
 }
 
 export function makeKey(prefix='review') {

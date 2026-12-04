@@ -40,6 +40,25 @@ test('reservation read endpoint returns persisted expiry and held node lines',as
   assert.equal((await request(urls[0],'/reservations/0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a')).status,404);
 });
 
+test('recent activity shows reservations and linked orders created through either replica',async()=>{
+  const f=await fixture(pool,[{node:'N',sku:'A',stock:3}]);
+  const held=await request(urls[0],'/reservations',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':f.key('hold')},body:JSON.stringify({lines:[{skuId:f.sku('A'),quantity:1}]})});
+  assert.equal(held.status,201);
+  const reservationId=held.body.reservationId;
+  const before=await request(urls[1],'/activity?limit=5');
+  assert.equal(before.status,200);
+  assert.equal(before.body.rows.find(row=>row.reservationId===reservationId)?.reservationState,'HELD');
+  const checkout=await request(urls[1],'/checkout',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':f.key('checkout')},body:JSON.stringify({reservationId})});
+  assert.ok([201,409].includes(checkout.status));
+  const after=await request(urls[0],'/activity?limit=5');
+  const row=after.body.rows.find(item=>item.reservationId===reservationId);
+  assert.equal(row.orderId,checkout.body.orderId);
+  assert.ok(['CONFIRMED','PAYMENT_DECLINED','PAYMENT_FAILED'].includes(row.orderState));
+  assert.equal((await request(urls[0],'/activity?limit=0')).status,400);
+  assert.equal((await request(urls[0],'/activity?limit=26')).status,400);
+  assert.equal((await request(urls[0],'/activity?limit=abc')).status,400);
+});
+
 test('order read endpoint exposes persisted payment state, shipment lines and events',async()=>{
   const f=await fixture(pool,[{node:'N',sku:'A',stock:2}]);
   const held=await request(urls[0],'/reservations',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':f.key('hold')},body:JSON.stringify({lines:[{skuId:f.sku('A'),quantity:1}]})});

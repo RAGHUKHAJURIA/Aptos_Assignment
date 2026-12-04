@@ -15,10 +15,10 @@ Wait until the services are healthy. The UI, database, migrations, payment mock,
 | Service | Address |
 | --- | --- |
 | React reviewer UI | <http://localhost:3100> |
-| API replica A | `http://localhost:3001` by default; `http://localhost:3401` in this working copy's `.env` |
-| API replica B | `http://localhost:3002` by default; `http://localhost:3402` in this working copy's `.env` |
+| API replica A | <http://localhost:3401/ready> |
+| API replica B | <http://localhost:3402/ready> |
 
-Find the actual API ports with `docker compose port api1 3000` and `docker compose port api2 3000`. Visit `/ready` on each API address. `docker compose down` stops the stack and keeps its data. The ordinary demo seed is repeat-safe and does not reset stock.
+Use <http://localhost:3401/inventory> or <http://localhost:3402/inventory> to view stock directly. `docker compose down` stops the stack and keeps its data. The ordinary demo seed is repeat-safe and does not reset stock.
 
 ## Tests
 
@@ -65,6 +65,7 @@ docker compose -p aptos-p1-accept -f compose.test.yaml down --volumes
 | Deterministic crash recovery | `docker compose -p aptos-p1-tests -f compose.test.yaml run --build --rm tests npm run verify:crash` |
 | Allocation versus greedy | `docker run --rm -v "${PWD}:/app" -w /app node:22.22.0-bookworm-slim node harness/compare.js` |
 | Isolated browser tests | `docker compose -p aptos-p1-ui-tests -f compose.test.yaml -f compose.ui-test.yaml run --build --rm playwright` |
+| UI unit tests (host Node.js optional) | `cd ui; npm test` in PowerShell, or `cd ui && npm test` in Bash |
 
 For the browser test project, clean up with `docker compose -p aptos-p1-ui-tests -f compose.test.yaml -f compose.ui-test.yaml down --volumes`. The [project guide](docs/PROJECT_GUIDE.md) has every route and its Postman, Bash, and PowerShell request.
 
@@ -74,7 +75,10 @@ Latest saved acceptance report: **2026-12-04**, seed **41329**, [`verification/a
 
 | Check | Measured result | Status |
 | --- | --- | --- |
-| Regression tests | **48 passed**, 0 failed, 0 skipped; TAP duration **42.010 s** in `verification/ui-read-tests.log` | Pass |
+| Current regression tests | **49 passed**, 0 failed, 0 skipped; TAP duration **43.344 s** (this run) | Pass |
+| Current browser tests | **11 passed**, 0 failed; **20.3 s** (this run) | Pass |
+| Current UI unit tests | **5 passed**, 0 failed; **1.68 s** (this run) | Pass |
+| Saved acceptance regressions | **48 passed**, 0 failed, 0 skipped in the 2026-12-04 acceptance report | Pass |
 | Initial inventory | **50 SKUs**, 200 node/SKU rows, **1,200 sellable units** | Pass |
 | Reservations | **5,000 requests**; 416 held, 4,584 out of stock; peak concurrency 40 | Pass |
 | Checkout | **5,000 HTTP calls**; 375 unique operations, 4,625 same-key duplicates; peak concurrency **64** | Pass |

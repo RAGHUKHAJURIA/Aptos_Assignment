@@ -5,7 +5,7 @@ import {
   ShieldCheck,ShoppingBag,Terminal,Truck,Wifi,WifiOff,X
 } from 'lucide-react';
 import acceptance from './data/acceptance.json';
-import {apiRequest,curlCommand,directApiPorts,equalJson,makeKey,readHistory,replicaName,saveHistory,secondsRemaining} from './api.js';
+import {apiRequest,curlCommand,directApiPorts,equalJson,makeKey,readHistory,readShared,replicaName,saveHistory,secondsRemaining} from './api.js';
 
 const pages=[
   {id:'overview',label:'Overview',icon:House},
@@ -30,23 +30,46 @@ const errorGuidance={OUT_OF_STOCK:'The full cart could not be held. No partial r
   CHECKOUT_PENDING:'The durable checkout may still be processing. Retry with the same key.'};
 
 function useLiveData(active) {
-  const [inventory,setInventory]=useState(null),[loading,setLoading]=useState(false),[error,setError]=useState('');
+  const [inventory,setInventory]=useState(null),[loading,setLoading]=useState(false),[error,setError]=useState(''),[source,setSource]=useState('');
+  const pending=useRef(false);
   const refresh=useCallback(async(signal)=>{
-    if(document.visibilityState==='hidden') return;
-    setLoading(true);
-    try {const result=await apiRequest('a','GET','/inventory',undefined,undefined,signal);if(result.status!==200) throw new Error(`Inventory returned HTTP ${result.status}`);setInventory(result.body);setError('');}
+    if(document.visibilityState==='hidden'||pending.current) return;
+    pending.current=true;setLoading(true);
+    try {const result=await readShared('/inventory?limit=200',signal);if(result.status!==200) throw new Error(`Inventory returned HTTP ${result.status}`);setInventory(result.body);setSource(replicaName(result.target));setError('');}
     catch(e){if(e.name!=='AbortError') setError(e.message);}
-    finally {setLoading(false);}
+    finally {pending.current=false;setLoading(false);}
   },[]);
   useEffect(()=>{
     if(!active) return;
     const controller=new AbortController();
     const update=()=>{if(document.visibilityState==='visible') refresh(controller.signal);};
     update();document.addEventListener('visibilitychange',update);
-    const timer=setInterval(update,12000);
+    const timer=setInterval(update,5000);
     return ()=>{controller.abort();clearInterval(timer);document.removeEventListener('visibilitychange',update);};
   },[active,refresh]);
-  return {inventory,loading,error,refresh};
+  return {inventory,loading,error,source,refresh};
+}
+
+function useRecentActivity(active) {
+  const [activity,setActivity]=useState(null),[error,setError]=useState('');
+  const pending=useRef(false);
+  useEffect(()=>{
+    if(!active)return;
+    let live=true;const controller=new AbortController();
+    const update=async()=>{
+      if(document.visibilityState==='hidden'||pending.current)return;
+      pending.current=true;
+      try{const result=await readShared('/activity?limit=8',controller.signal);
+        if(result.status!==200)throw new Error(`Activity returned HTTP ${result.status}`);
+        if(live){setActivity(result.body);setError('');}
+      }catch(e){if(live&&e.name!=='AbortError')setError(e.message);}
+      finally{pending.current=false;}
+    };
+    update();const timer=setInterval(update,5000);
+    document.addEventListener('visibilitychange',update);
+    return()=>{live=false;controller.abort();clearInterval(timer);document.removeEventListener('visibilitychange',update);};
+  },[active]);
+  return {activity,error};
 }
 
 function useReplicaHealth() {
@@ -103,7 +126,7 @@ function StockTable({rows,compact=false}) {
   </tbody></table></div>;
 }
 
-function Overview({data,onNavigate}) {
+function Overview({data,activity,onNavigate}) {
   return <>
     <PageTitle eyebrow="SYSTEM OVERVIEW" title="Inventory at a glance" description="Live stock from PostgreSQL and readiness from both API replicas."/>
     {data.error&&<Notice tone="danger">Live inventory is unavailable: {data.error}</Notice>}
@@ -114,11 +137,21 @@ function Overview({data,onNavigate}) {
       <Metric label="Sold" value={fmt(data.inventory?.summary.sold)} detail="Confirmed shipment allocations" icon={Truck}/>
     </div>
     <div className="two-col overview-grid">
-      <Card title="Live inventory" subtitle={`Source: shared PostgreSQL${data.inventory?.refreshedAt?` · Updated ${dateTime(data.inventory.refreshedAt)}`:''}`} action={<button className="button button-quiet button-small" onClick={()=>data.refresh()}><RefreshCw size={14}/>Refresh</button>}>
+      <Card title="Live inventory" subtitle={`Source: shared PostgreSQL via ${data.source||'API'}${data.inventory?.refreshedAt?` · Updated ${dateTime(data.inventory.refreshedAt)}`:''}`} action={<button className="button button-quiet button-small" onClick={()=>data.refresh()}><RefreshCw size={14}/>Refresh</button>}>
         {data.loading&&!data.inventory?<div className="loading"><LoaderCircle className="spin"/>Loading inventory…</div>:<StockTable rows={data.inventory?.rows?.slice(0,6)} compact/>}
         <button className="text-link" onClick={()=>onNavigate('inventory')}>Browse all inventory <ArrowRight size={15}/></button>
       </Card>
       <div className="stack">
+        <Card title="Recent reservations" subtitle={`Live from PostgreSQL · Refreshes every 5 seconds${activity.activity?.refreshedAt?` · ${dateTime(activity.activity.refreshedAt)}`:''}`}>
+          {activity.error&&<Notice tone="danger">Recent activity is unavailable: {activity.error}</Notice>}
+          {!activity.activity&&!activity.error?<div className="loading"><LoaderCircle className="spin"/>Loading activity…</div>:null}
+          {activity.activity?.rows.length===0?<p className="muted small">No reservations yet. Create one in the UI, Postman, or curl.</p>:null}
+          {activity.activity?.rows.map(row=><div className="activity-row" key={row.reservationId}>
+            <div><strong>{row.reservationState.replaceAll('_',' ')}</strong><small>{dateTime(row.createdAt)} · {row.orderState?`Order ${row.orderState.replaceAll('_',' ')}`:'No checkout yet'}</small><code>{row.reservationId}</code></div>
+            <CopyButton value={row.reservationId} label="Copy ID"/>
+          </div>)}
+          <p className="muted tiny">Paste a reservation ID into Reserve & Checkout to follow its order.</p>
+        </Card>
         <Card title="Start with an action" subtitle="Every write uses the real API and a displayed idempotency key.">
           <div className="action-list">
             <button className="action-row" onClick={()=>onNavigate('reserve')}><span className="action-icon"><ShoppingBag size={18}/></span><span><strong>Reserve a cart</strong><small>Hold inventory and check out across replicas</small></span><ArrowRight size={16}/></button>
@@ -166,6 +199,8 @@ function ReservationPage({data,history,setHistory,onNavigate}) {
   const [customReservationKey,setCustomReservationKey]=useState(false),[customCheckoutKey,setCustomCheckoutKey]=useState(false);
   const [busy,setBusy]=useState(''),[reservation,setReservation]=useState(null),[checkoutResult,setCheckoutResult]=useState(null),[order,setOrder]=useState(null),[error,setError]=useState('');
   const [reservationRequest,setReservationRequest]=useState(null),[checkoutRequest,setCheckoutRequest]=useState(null),[reservationStatus,setReservationStatus]=useState(null);
+  const [trackedId,setTrackedId]=useState('');
+  const watchPending=useRef(false);
   const shown=skus.filter(id=>id.toLowerCase().includes(filter.toLowerCase())).slice(0,30);
   const units=lines.reduce((sum,line)=>sum+line.quantity,0);
   const addLine=()=>{if(!skuId||!Number.isInteger(Number(quantity))||Number(quantity)<1)return;setLines(old=>{const found=old.find(line=>line.skuId===skuId);return found?old.map(line=>line.skuId===skuId?{...line,quantity:line.quantity+Number(quantity)}:line):[...old,{skuId,quantity:Number(quantity)}];});setQuantity(1);};
@@ -178,7 +213,7 @@ function ReservationPage({data,history,setHistory,onNavigate}) {
     try {
       const result=await apiRequest(replica,request.method,request.path,body,request.key);
       saveResponse(request,result);
-      if(result.status===201){setReservation(result.body);setReservationStatus(null);setLines([]);}
+      if(result.status===201){setReservation(result.body);setReservationStatus(null);setCheckoutRequest(null);setCheckoutKey(makeKey('checkout'));setTrackedId(result.body.reservationId);setLines([]);data.refresh();}
       else setError(errorGuidance[result.body?.error?.code]??result.body?.error?.message??'Reservation failed.');
     } catch(e){setError(e.message);}
     finally {setBusy('');}
@@ -200,19 +235,34 @@ function ReservationPage({data,history,setHistory,onNavigate}) {
     } catch(e){setError(`${e.message} Keep this key and retry the same checkout.`);}
     finally {setBusy('');}
   };
-  const refreshReservation=useCallback(async()=>{
-    if(!reservation?.reservationId)return;
+  const refreshReservation=useCallback(async(signal)=>{
+    if(!reservation?.reservationId||document.visibilityState==='hidden'||watchPending.current)return;
+    watchPending.current=true;
     try {
-      const res=await apiRequest(replica,'GET',`/reservations/${reservation.reservationId}`);
-      if(res.status===200){setReservationStatus(res.body);if(res.body.order?.id){const o=await apiRequest(replica,'GET',`/orders/${res.body.order.id}`);if(o.status===200)setOrder(o.body);}}
-    } catch {}
-  },[reservation?.reservationId,replica]);
-  useEffect(()=>{if(!reservation)return;const timer=setInterval(refreshReservation,5000);return()=>clearInterval(timer);},[reservation,refreshReservation]);
+      const res=await readShared(`/reservations/${reservation.reservationId}`,signal);
+      if(res.status===200){setReservationStatus(res.body);if(res.body.order?.id){const o=await readShared(`/orders/${res.body.order.id}`,signal);if(o.status===200)setOrder(o.body);}}
+    } catch {} finally {watchPending.current=false;}
+  },[reservation?.reservationId]);
+  useEffect(()=>{if(!reservation)return;const controller=new AbortController();const update=()=>refreshReservation(controller.signal);update();const timer=setInterval(update,5000);document.addEventListener('visibilitychange',update);return()=>{controller.abort();clearInterval(timer);document.removeEventListener('visibilitychange',update);};},[reservation?.reservationId,refreshReservation]);
   const onExpired=useCallback(()=>refreshReservation(),[refreshReservation]);
+  const trackReservation=async()=>{
+    const id=trackedId.trim();
+    if(!id)return;
+    setBusy('track');setError('');
+    try{const result=await readShared(`/reservations/${encodeURIComponent(id)}`);
+      if(result.status!==200)throw new Error(result.body?.error?.message??`Reservation lookup returned HTTP ${result.status}`);
+      setReservation({reservationId:result.body.id,expiresAt:result.body.expiresAt,lines:result.body.lines});
+      setReservationStatus(result.body);setOrder(null);setCheckoutResult(null);setCheckoutRequest(null);setCheckoutKey(makeKey('checkout'));
+      if(result.body.order?.id){const latest=await readShared(`/orders/${result.body.order.id}`);if(latest.status===200)setOrder(latest.body);}
+    }catch(e){setError(e.message);}finally{setBusy('');}
+  };
   const adjustKey=(setter,custom,setCustom,prefix)=>{setCustom(!custom);if(custom)setter(makeKey(prefix));};
   return <>
     <PageTitle eyebrow="LIVE TRANSACTION" title="Reserve & checkout" description="Create a real hold, route checkout through the other replica, and inspect persisted stock and order state."/>
     {error&&<Notice tone={checkoutResult?.status>=500?'warn':'info'}>{error}</Notice>}
+    <Card title="Follow an existing reservation" subtitle="Paste an ID from Postman or curl. Its stock, expiry, payment state, and shipments refresh from PostgreSQL.">
+      <div className="track-row"><label className="field"><span>Reservation ID</span><input value={trackedId} onChange={e=>setTrackedId(e.target.value)} placeholder="Paste the reservation UUID" spellCheck="false"/></label><button className="button button-secondary" type="button" disabled={!trackedId.trim()||busy!==''} onClick={trackReservation}>Track reservation</button></div>
+    </Card>
     <div className="two-col transaction-layout">
       <div className="stack">
         <Card title="1. Build your cart" subtitle="Search live SKUs. Repeated selections merge into one request line.">
@@ -239,7 +289,7 @@ function ReservationPage({data,history,setHistory,onNavigate}) {
             <label className="field"><span>Checkout replica</span><select value={checkoutReplica} onChange={e=>setCheckoutReplica(e.target.value)}><option value="a">Replica A · localhost:{directApiPorts.a}</option><option value="b">Replica B · localhost:{directApiPorts.b}</option></select></label>
             <label className="field"><span>Checkout idempotency key</span><div className="key-input"><input value={checkoutKey} onChange={e=>{setCustomCheckoutKey(true);setCheckoutKey(e.target.value);}} maxLength="200"/><button type="button" title="Create a fresh key" onClick={()=>{setCheckoutKey(makeKey('checkout'));setCustomCheckoutKey(false);}}>New</button></div></label>
           </div>
-          <div className="form-footer"><span className="muted tiny">{checkoutRequest?`Last request key: ${checkoutRequest.key}`:'A different replica is selected for checkout.'}</span><button className="button button-primary" disabled={busy!==''||['CONSUMED','RELEASED','EXPIRED'].includes(reservationStatus?.state)} onClick={()=>sendCheckout()}>{busy==='checkout'?<LoaderCircle className="spin" size={16}/>:<ArrowRight size={16}/>}Checkout reservation</button></div>
+          <div className="form-footer"><span className="muted tiny">{checkoutRequest?`Last request key: ${checkoutRequest.key}`:'A different replica is selected for checkout.'}</span><button className="button button-primary" disabled={busy!==''||(reservationStatus?.state&&reservationStatus.state!=='HELD')} onClick={()=>sendCheckout()}>{busy==='checkout'?<LoaderCircle className="spin" size={16}/>:<ArrowRight size={16}/>}Checkout reservation</button></div>
           {checkoutRequest&&<div className="retry-row"><span className="muted tiny">If the response is pending or disconnected, retry the same operation.</span><button className="button button-secondary button-small" disabled={busy!==''} onClick={()=>sendCheckout(checkoutRequest.key,checkoutRequest.target)}>Retry same checkout</button></div>}
           <ResponsePanel response={checkoutResult} request={checkoutRequest}/>
           {order&&<div className="order-observation"><div className="order-state-head"><div><span className="label-caps">PERSISTED ORDER</span><code>{order.id}</code></div><span className={`state-pill state-${order.state.toLowerCase()}`}>{order.state.replaceAll('_',' ')}</span></div><p className="small muted">Payment and fulfilment state read from the order record. Updated {dateTime(order.refreshedAt)}.</p>{order.shipments?.length>0&&<GroupedLines lines={order.shipments} title="Committed shipments"/>}{order.timeline?.length>0&&<ol className="timeline">{order.timeline.map((event,i)=><li key={`${event.at}:${i}`}><span className="timeline-dot"/><div><strong>{event.to.replaceAll('_',' ')}</strong><small>{event.reason} · {event.replica} · {dateTime(event.at)}</small></div></li>)}</ol>}</div>}
@@ -273,19 +323,19 @@ function InventoryPage({data}) {
     const fetchPage=async()=>{
       if(document.visibilityState==='hidden')return;
       controller.abort();controller=new AbortController();setLoading(true);
-      try{const params=new URLSearchParams({limit:'100',offset:String(page*100)});if(query)params.set('q',query);const response=await apiRequest('a','GET',`/inventory?${params}`,undefined,undefined,controller.signal);if(response.status!==200)throw new Error(response.body?.error?.message??`HTTP ${response.status}`);if(live){setResult(response.body);setError('');}}
+      try{const params=new URLSearchParams({limit:'100',offset:String(page*100)});if(query)params.set('q',query);const response=await readShared(`/inventory?${params}`,controller.signal);if(response.status!==200)throw new Error(response.body?.error?.message??`HTTP ${response.status}`);if(live){setResult(response.body);setError('');}}
       catch(e){if(live&&e.name!=='AbortError')setError(e.message);}
       finally{if(live)setLoading(false);}
     };
     const visible=()=>{if(document.visibilityState==='visible')fetchPage();};
-    fetchPage();const timer=setInterval(visible,12000);document.addEventListener('visibilitychange',visible);
+    fetchPage();const timer=setInterval(visible,5000);document.addEventListener('visibilitychange',visible);
     return()=>{live=false;controller.abort();clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
   },[query,page,refreshKey]);
   const rows=result?.rows??[];
   const ordered=group==='node'?[...rows].sort((a,b)=>a.nodeId.localeCompare(b.nodeId)||a.skuId.localeCompare(b.skuId)):rows;
   const groupRows=group==='node'?ordered.map((row,i)=>({...row,groupStart:i===0||ordered[i-1].nodeId!==row.nodeId,groupLabel:row.nodeId})):ordered.map((row,i)=>({...row,groupStart:i===0||ordered[i-1].skuId!==row.skuId,groupLabel:row.skuId}));
   return <>
-    <PageTitle eyebrow="SHARED STOCK LEDGER" title="Inventory" description="Live counters by SKU and fulfilment node. Sellable is always available minus safety stock." action={<button className="button button-secondary" onClick={()=>{setRefreshKey(n=>n+1);data.refresh();}} disabled={loading}><RefreshCw size={15} className={loading?'spin':''}/>Refresh</button>}/>
+    <PageTitle eyebrow="SHARED STOCK LEDGER" title="Inventory" description="Live counters by SKU and fulfilment node. Postman and curl changes appear here within about 5 seconds." action={<button className="button button-secondary" onClick={()=>{setRefreshKey(n=>n+1);data.refresh();}} disabled={loading}><RefreshCw size={15} className={loading?'spin':''}/>Refresh</button>}/>
     {(error||data.error)&&<Notice tone="danger">Inventory query failed: {error||data.error}</Notice>}
     <div className="metric-grid inventory-metrics"><Metric label="Sellable" value={fmt(data.inventory?.summary.sellable)} detail="Online sale capacity" icon={Boxes}/><Metric label="Reserved" value={fmt(data.inventory?.summary.reserved)} detail="Active holds and checkout-owned stock" icon={Clock3}/><Metric label="Sold" value={fmt(data.inventory?.summary.sold)} detail="Confirmed shipment units" icon={Truck}/><Metric label="Safety stock" value={fmt(data.inventory?.summary.safetyStock)} detail="Protected from online sale" icon={ShieldCheck}/></div>
     <Card title="Stock by node and SKU" subtitle={`Source: PostgreSQL · ${result?.total??data.inventory?.total??0} matching rows${result?.refreshedAt?` · Last refreshed ${dateTime(result.refreshedAt)}`:''}`}>
@@ -477,6 +527,7 @@ function CodeCopy({value}) {return <div className="copy-code"><code>{value}</cod
 const templates=[
   {label:'Replica readiness',method:'GET',path:'/ready'},
   {label:'Live inventory',method:'GET',path:'/inventory'},
+  {label:'Recent reservations',method:'GET',path:'/activity?limit=8'},
   {label:'Create reservation',method:'POST',path:'/reservations',body:{lines:[{skuId:'SKU-A',quantity:1}]}},
   {label:'Reservation status',method:'GET',path:'/reservations/00000000-0000-4000-8000-000000000000'},
   {label:'Checkout',method:'POST',path:'/checkout',body:{reservationId:'00000000-0000-4000-8000-000000000000'}},
@@ -490,7 +541,7 @@ function ApiExplorer({history,setHistory,prefill}) {
   useEffect(()=>{if(!prefill)return;setMethod(prefill.method);setPath(prefill.path);setBody(prefill.body?JSON.stringify(prefill.body,null,2):'');setKey(prefill.key??'');setTarget(prefill.target??'a');setTemplate('0');setResponse(prefill.response?{...prefill.response,target:prefill.target,elapsedMs:0}:null);setSecondResponse(null);},[prefill]);
   const validatePath=()=>{
     const id='[0-9a-fA-F-]{36}';
-    const ok=path==='/ready'||path==='/inventory'||(method==='POST'&&path==='/reservations')||
+    const ok=path==='/ready'||path.startsWith('/inventory?')||path==='/inventory'||path==='/activity'||/^\/activity\?limit=(?:[1-9]|1\d|2[0-5])$/.test(path)||(method==='POST'&&path==='/reservations')||
       (method==='POST'&&path==='/checkout')||(method==='GET'&&new RegExp(`^/reservations/${id}$`).test(path))||
       (method==='GET'&&new RegExp(`^/orders/${id}$`).test(path));
     if(!ok)throw new Error('Path is restricted to the documented readiness, inventory, reservation and checkout routes.');
@@ -548,6 +599,7 @@ function ApiExplorer({history,setHistory,prefill}) {
 export default function App() {
   const [page,setPage]=useState('overview'),[mobileMenu,setMobileMenu]=useState(false),[history,setHistory]=useState(readHistory),[prefill,setPrefill]=useState(null);
   const health=useReplicaHealth(),data=useLiveData(page==='overview'||page==='inventory'||page==='reserve'||page==='scenarios');
+  const activity=useRecentActivity(page==='overview');
   const navigate=(next,entry)=>{if(entry)setPrefill(entry);else if(next!=='explorer')setPrefill(null);setPage(next);setMobileMenu(false);window.scrollTo?.(0,0);};
   const activePage=pages.find(item=>item.id===page)??pages[0];
   return <div className="app-shell">
@@ -560,7 +612,7 @@ export default function App() {
     <main className="main-shell">
       <header className="topbar"><button className="mobile-menu-button" aria-label="Open navigation menu" onClick={()=>setMobileMenu(!mobileMenu)}><Menu size={20}/></button><div className="breadcrumb"><span>Workspace</span><span className="crumb-slash">/</span><strong>{activePage.label}</strong></div><div className="topbar-status"><Status value={health.a} label="API A"/><Status value={health.b} label="API B"/><span className="db-indicator"><Database size={15}/> Shared DB</span></div></header>
       <div className="content" key={page}>
-        {page==='overview'&&<Overview data={data} onNavigate={navigate}/>}
+        {page==='overview'&&<Overview data={data} activity={activity} onNavigate={navigate}/>}
         {page==='reserve'&&<ReservationPage data={data} history={history} setHistory={setHistory} onNavigate={navigate}/>}
         {page==='inventory'&&<InventoryPage data={data}/>}
         {page==='scenarios'&&<ScenarioLab data={data} history={history} setHistory={setHistory} onNavigate={navigate}/>}

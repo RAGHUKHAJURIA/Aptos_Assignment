@@ -21,6 +21,33 @@ test('dashboard reads real replica readiness and inventory',async({page})=>{
   await expect(page.getByText('Source: PostgreSQL').first()).toBeVisible();
 });
 
+test('Postman-style writes on the other replica appear in live UI and tracked order',async({page})=>{
+  await page.goto('/');
+  const key=`external-${crypto.randomUUID()}`;
+  const holdResponse=await page.request.post('/api/b/reservations',{
+    headers:{'Idempotency-Key':key},data:{lines:[{skuId:'REVIEW-B',quantity:1}]}
+  });
+  expect(holdResponse.status()).toBe(201);
+  const hold=await holdResponse.json();
+  await expect(page.getByText(hold.reservationId,{exact:true})).toBeVisible({timeout:12000});
+
+  await page.getByRole('button',{name:'Reserve & Checkout'}).click();
+  await page.getByPlaceholder('Paste the reservation UUID').fill(hold.reservationId);
+  await page.getByRole('button',{name:'Track reservation'}).click();
+  await expect(page.getByText('HELD',{exact:true}).first()).toBeVisible();
+  const fixture=await page.request.post('/api/a/__demo/scenario',{data:{reservationId:hold.reservationId,mode:'approve'}});
+  expect(fixture.status()).toBe(200);
+  const checkout=await page.request.post('/api/a/checkout',{
+    headers:{'Idempotency-Key':`external-checkout-${crypto.randomUUID()}`},data:{reservationId:hold.reservationId},timeout:30000
+  });
+  expect(checkout.status()).toBe(201);
+  await expect(page.getByText('PERSISTED ORDER')).toBeVisible({timeout:12000});
+  await expect(page.locator('.order-observation')).toContainText('CONFIRMED');
+  await page.getByRole('button',{name:'Inventory',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'Inventory'})).toBeVisible();
+  await expect(page.getByText('REVIEW-B').first()).toBeVisible();
+});
+
 test('reviewer can reserve on one replica, check out on the other, and inspect persisted order',async({page})=>{
   let checkoutReplica;
   page.on('request',request=>{if(request.url().endsWith('/api/b/checkout'))checkoutReplica='b';});
