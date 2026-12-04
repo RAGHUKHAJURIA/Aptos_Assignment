@@ -37,108 +37,97 @@ Both API replicas have the same routes and share one database. The UI is separat
 
 The normal demo has `SKU-A` and `SKU-B` at `NODE-A` and `NODE-B`. Stock changes after each write. The ordinary payment mock randomly approves, declines (15%), or produces an ambiguous timeout (5%) for a new charge ID. A final checkout may return `201` with `orderId` and `shipments`, or `409` with an `error.code`. If it returns `503 CHECKOUT_PENDING` or the connection drops, retry with the **same checkout key**. The persisted order ID can also be read through `GET /reservations/{id}`.
 
-### Call every normal route from Linux/macOS (Bash)
+### Linux/macOS: try the API
 
-Run `docker compose up --build` first. `docker compose port` picks up either the default ports or local `.env` overrides. Copy the `reservationId` and order ID from the responses into the two placeholders.
+Run from the repository root after startup. The commands discover the ports from Compose and show HTTP status codes. Paste the returned IDs when prompted.
 
 ```bash
 A="http://$(docker compose port api1 3000)"
 B="http://$(docker compose port api2 3000)"
-curl -i "$A/"                                # replica identity
+curl -i "$A/"                                # identify Replica A
 curl -i "$A/ready"; curl -i "$B/ready"       # both replicas
-curl -i "$A/inventory?skuId=SKU-B&limit=10&offset=0"
-curl -i http://localhost:3100/health        # UI server
+curl -i "$A/inventory?skuId=SKU-B"
+curl -i http://localhost:3100/health        # UI health
 
-reserve_key="reserve-$(date +%s)-$$"
+key="hold-$(date +%s)-$$"
 cart='{"lines":[{"skuId":"SKU-B","quantity":1}]}'
-curl -i "$A/reservations" -H 'Content-Type: application/json' -H "Idempotency-Key: $reserve_key" -d "$cart"
-curl -i "$B/reservations" -H 'Content-Type: application/json' -H "Idempotency-Key: $reserve_key" -d "$cart"  # replay
-
-RID='PASTE-reservationId-FROM-201-RESPONSE'
+curl -i "$A/reservations" -H 'Content-Type: application/json' -H "Idempotency-Key: $key" -d "$cart"
+curl -i "$B/reservations" -H 'Content-Type: application/json' -H "Idempotency-Key: $key" -d "$cart"  # same result
+read -r -p 'Paste reservationId: ' RID
 curl -i "$B/reservations/$RID"
-checkout_key="checkout-$(date +%s)-$$"
-checkout_body="{\"reservationId\":\"$RID\"}"
-curl -i "$B/checkout" -H 'Content-Type: application/json' -H "Idempotency-Key: $checkout_key" -d "$checkout_body"
-curl -i "$A/checkout" -H 'Content-Type: application/json' -H "Idempotency-Key: $checkout_key" -d "$checkout_body"  # replay
-curl -i "$A/reservations/$RID"               # order.id appears here even on a decline
-OID='PASTE-orderId-FROM-201-OR-order.id-FROM-RESERVATION'
+
+key="checkout-$(date +%s)-$$"
+body="{\"reservationId\":\"$RID\"}"
+curl -i "$B/checkout" -H 'Content-Type: application/json' -H "Idempotency-Key: $key" -d "$body"
+curl -i "$A/checkout" -H 'Content-Type: application/json' -H "Idempotency-Key: $key" -d "$body"  # same result
+curl -i "$A/reservations/$RID"               # find order.id here if needed
+read -r -p 'Paste orderId: ' OID
 curl -i "$B/orders/$OID"
 ```
 
-### Call every normal route from Windows (PowerShell)
+### Windows: try the API in PowerShell
 
-PowerShell's `Invoke-RestMethod` shows JSON directly. A business `409` causes a PowerShell exception; the catch block prints its JSON error body.
+The returned reservation ID is reused automatically. A business `409` makes `Invoke-RestMethod` throw; the catch block prints its JSON body.
 
 ```powershell
-$apiA = 'http://' + (docker compose port api1 3000).Trim()
-$apiB = 'http://' + (docker compose port api2 3000).Trim()
-Invoke-RestMethod "$apiA/"                   # replica identity
-Invoke-RestMethod "$apiA/ready"; Invoke-RestMethod "$apiB/ready"
-Invoke-RestMethod "$apiA/inventory?skuId=SKU-B&limit=10&offset=0"
+$A = 'http://' + (docker compose port api1 3000).Trim()
+$B = 'http://' + (docker compose port api2 3000).Trim()
+Invoke-RestMethod "$A/"                     # identify Replica A
+Invoke-RestMethod "$A/ready"; Invoke-RestMethod "$B/ready"
+Invoke-RestMethod "$A/inventory?skuId=SKU-B"
 Invoke-RestMethod 'http://localhost:3100/health'
 
-$reserveKey = 'reserve-' + [guid]::NewGuid().ToString()
-$cart = '{"lines":[{"skuId":"SKU-B","quantity":1}]}'
-$hold = Invoke-RestMethod "$apiA/reservations" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$reserveKey} -Body $cart
-$hold | ConvertTo-Json -Depth 5
-Invoke-RestMethod "$apiB/reservations" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$reserveKey} -Body $cart  # replay
-Invoke-RestMethod "$apiB/reservations/$($hold.reservationId)"
+$holdArgs = @{ Method='Post'; ContentType='application/json'
+  Headers=@{'Idempotency-Key'=('hold-' + [guid]::NewGuid())}
+  Body='{"lines":[{"skuId":"SKU-B","quantity":1}]}' }
+$hold = Invoke-RestMethod "$A/reservations" @holdArgs
+$hold
+Invoke-RestMethod "$B/reservations" @holdArgs   # same result
+Invoke-RestMethod "$B/reservations/$($hold.reservationId)"
 
-$checkoutKey = 'checkout-' + [guid]::NewGuid().ToString()
-$checkoutBody = @{reservationId=$hold.reservationId} | ConvertTo-Json -Compress
-try { Invoke-RestMethod "$apiB/checkout" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$checkoutKey} -Body $checkoutBody } catch { $_.ErrorDetails.Message }
-try { Invoke-RestMethod "$apiA/checkout" -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=$checkoutKey} -Body $checkoutBody } catch { $_.ErrorDetails.Message }  # replay
-$reservation = Invoke-RestMethod "$apiA/reservations/$($hold.reservationId)"
-$reservation
-if ($reservation.order) { Invoke-RestMethod "$apiB/orders/$($reservation.order.id)" }
+$checkoutArgs = @{ Method='Post'; ContentType='application/json'
+  Headers=@{'Idempotency-Key'=('checkout-' + [guid]::NewGuid())}
+  Body=(@{reservationId=$hold.reservationId} | ConvertTo-Json -Compress) }
+try { Invoke-RestMethod "$B/checkout" @checkoutArgs } catch { $_.ErrorDetails.Message }
+try { Invoke-RestMethod "$A/checkout" @checkoutArgs } catch { $_.ErrorDetails.Message }  # same result
+$reservation = Invoke-RestMethod "$A/reservations/$($hold.reservationId)"
+if ($reservation.order) { Invoke-RestMethod "$B/orders/$($reservation.order.id)" }
 ```
 
-The second reservation or checkout `POST` targets the other replica and must return the original status and body. Use a **new key** for another cart or checkout. These commands also work in Postman with the same URL, JSON body, and `Idempotency-Key` header. Unknown record IDs return `404`; malformed IDs or query filters return `400`.
+Replays use the **same key and body** across replicas. Use a new key for a new operation. In Postman, send the same URLs, JSON bodies, and `Idempotency-Key` header. A `503 CHECKOUT_PENDING` or dropped connection means retry checkout with its original key. Unknown IDs return `404`; invalid IDs or filters return `400`.
 
-### Isolated fixture-control APIs
+### Optional: deterministic payment scenarios
 
-`GET /__demo/scenario` reports available deterministic payment modes. `POST /__demo/scenario` configures a **test reservation** for `approve`, `decline`, `timeout_charge`, or `timeout_no_charge`; optional `pending` and `disableHeldNodes` are booleans. These routes are absent from the normal stack and only work with the isolated scenario profile described below. The fixture-control write is test-only; the normal public write routes above require an idempotency key.
+The isolated scenario profile below exposes two **test-only** routes through the UI proxy: `GET /api/a/__demo/scenario` lists payment modes, and `POST /api/b/__demo/scenario` sets `approve`, `decline`, `timeout_charge`, or `timeout_no_charge` for an active test reservation. These routes do not exist in the normal stack. The Scenario Lab at <http://localhost:3110> provides the easiest walkthrough.
 
-After starting the isolated scenario profile and running `review-seed` (commands below), call both routes through the fixed UI proxy. Create a fresh test hold first; substitute its returned UUID:
+To use the terminal, reserve `REVIEW-COMP` in that profile with the normal reservation command above, replacing `A` with `http://localhost:3110/api/a`. Then insert its `reservationId`:
 
 ```bash
-# Linux/macOS
 curl -i http://localhost:3110/api/a/__demo/scenario
-curl -i http://localhost:3110/api/a/reservations -H 'Content-Type: application/json' -H "Idempotency-Key: demo-$(date +%s)-$$" -d '{"lines":[{"skuId":"REVIEW-COMP","quantity":1}]}'
-RID='PASTE-test-reservationId'
-curl -i http://localhost:3110/api/b/__demo/scenario -H 'Content-Type: application/json' -d "{\"reservationId\":\"$RID\",\"mode\":\"decline\"}"
-curl -i http://localhost:3110/api/a/checkout -H 'Content-Type: application/json' -H "Idempotency-Key: demo-checkout-$(date +%s)-$$" -d "{\"reservationId\":\"$RID\"}"  # expected 409 PAYMENT_DECLINED
+curl -i http://localhost:3110/api/b/__demo/scenario -H 'Content-Type: application/json' -d '{"reservationId":"PASTE_TEST_UUID","mode":"decline"}'
 ```
 
 ```powershell
-# Windows PowerShell
 Invoke-RestMethod 'http://localhost:3110/api/a/__demo/scenario'
-$demo = Invoke-RestMethod 'http://localhost:3110/api/a/reservations' -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=('demo-' + [guid]::NewGuid())} -Body '{"lines":[{"skuId":"REVIEW-COMP","quantity":1}]}'
-$scenario = @{reservationId=$demo.reservationId;mode='decline'} | ConvertTo-Json -Compress
-Invoke-RestMethod 'http://localhost:3110/api/b/__demo/scenario' -Method Post -ContentType 'application/json' -Body $scenario
-$testCheckout = @{reservationId=$demo.reservationId} | ConvertTo-Json -Compress
-try { Invoke-RestMethod 'http://localhost:3110/api/a/checkout' -Method Post -ContentType 'application/json' -Headers @{'Idempotency-Key'=('demo-checkout-' + [guid]::NewGuid())} -Body $testCheckout } catch { $_.ErrorDetails.Message }  # expected PAYMENT_DECLINED
+$body = @{reservationId='PASTE_TEST_UUID';mode='decline'} | ConvertTo-Json
+Invoke-RestMethod 'http://localhost:3110/api/b/__demo/scenario' -Method Post -ContentType 'application/json' -Body $body
 ```
 
-The UI proxies at `/api/a/*` and `/api/b/*` forward only these supported paths to the fixed replicas. PostgreSQL and the payment provider are not directly exposed; provider charge and refund routes are internal to the checkout worker and are tested through the isolated harness.
+Then check out that test hold with a new key using the normal checkout command; expect `409 PAYMENT_DECLINED`. The optional `pending` and `disableHeldNodes` fields are booleans used by other scenarios. The payment provider itself has no public host port.
 
-### Test with your own data
+### Optional: add your own SKU
 
-Use new SKU/node IDs so existing stock remains intact. This example adds one node and one SKU with 10 units, 2 protected; it is safe to repeat:
+Open `psql` using the command in **See your database** below, then paste this SQL. New IDs keep the existing demo stock untouched; repeating it does not refill used stock.
 
-```powershell
-@'
+```sql
 INSERT INTO fulfilment_nodes(id) VALUES ('MY-NODE') ON CONFLICT DO NOTHING;
 INSERT INTO skus(id) VALUES ('MY-SKU') ON CONFLICT DO NOTHING;
 INSERT INTO node_distances(destination_id,node_id,distance_km) VALUES ('DEFAULT','MY-NODE',12) ON CONFLICT DO NOTHING;
 INSERT INTO inventory(node_id,sku_id,initial,available,safety_stock)
 VALUES ('MY-NODE','MY-SKU',10,10,2) ON CONFLICT DO NOTHING;
-'@ | docker compose exec -T db psql -v ON_ERROR_STOP=1 -U aptos_local -d aptos_local
 ```
 
-Then reserve `{"lines":[{"skuId":"MY-SKU","quantity":2}]}` with a new key. Expect at most 8 sellable units from this row. Repeat-safe inserts deliberately **do not refill** sold or held stock. Use a new ID or an isolated test project for a fresh fixture.
-
-To see the safety limit immediately on a fresh custom row, request 9 units: `POST /reservations` with `{"lines":[{"skuId":"MY-SKU","quantity":9}]}` and a fresh key returns `409 OUT_OF_STOCK`; all 10 available units stay unchanged.
+Reserve `{"lines":[{"skuId":"MY-SKU","quantity":2}]}` with a new key. Only 8 of its 10 units are sellable; a request for 9 returns `409 OUT_OF_STOCK` without changing stock.
 
 ## See your database
 
