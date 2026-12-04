@@ -1,0 +1,79 @@
+# Standalone file: never combines with the reviewer's normal database or volumes.
+name: aptos-p1-tests
+x-test-app: &test-app
+  image: aptos-p1-test:local
+  build: .
+  environment:
+    DATABASE_URL: postgres://aptos_test:aptos_test_password@db:5432/aptos_phase1_test
+    PAYMENT_URL: http://payment:4000
+    PHASE1_TEST: "1"
+    CHECKOUT_TEST_HOOKS: "1"
+  depends_on:
+    db:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+    payment:
+      condition: service_healthy
+services:
+  payment:
+    image: aptos-p1-test:local
+    build: .
+    command: ["node", "harness/payment-provider.js"]
+    environment:
+      DATABASE_URL: postgres://aptos_test:aptos_test_password@db:5432/aptos_phase1_test
+      PORT: "4000"
+      PHASE1_TEST: "1"
+      MOCK_TEST_CONTROLS: "1"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  db:
+    image: postgres:18.1-bookworm
+    environment:
+      POSTGRES_USER: aptos_test
+      POSTGRES_PASSWORD: aptos_test_password
+      POSTGRES_DB: aptos_phase1_test
+    tmpfs: ["/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aptos_test -d aptos_phase1_test"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  migrate:
+    image: aptos-p1-test:local
+    build: .
+    command: ["node", "src/migrate.js"]
+    environment:
+      DATABASE_URL: postgres://aptos_test:aptos_test_password@db:5432/aptos_phase1_test
+    depends_on:
+      db:
+        condition: service_healthy
+  api1:
+    <<: *test-app
+    healthcheck: &test-health
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  api2:
+    <<: *test-app
+    healthcheck: *test-health
+  tests:
+    <<: *test-app
+    command: ["npm", "run", "verify"]
+    environment:
+      DATABASE_URL: postgres://aptos_test:aptos_test_password@db:5432/aptos_phase1_test
+      API_URLS: http://api1:3000,http://api2:3000
+      PAYMENT_URL: http://payment:4000
+      PHASE1_TEST: "1"
+    depends_on:
+      api1:
+        condition: service_healthy
+      api2:
+        condition: service_healthy

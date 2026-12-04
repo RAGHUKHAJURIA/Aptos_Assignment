@@ -1,0 +1,24 @@
+{
+  "name": "aptos-p1",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "migrate": "node src/migrate.js",
+    "seed": "node harness/seed.js",
+    "test": "node harness/verify.js",
+    "test:unit": "node --test test/unit.test.js",
+    "check": "node harness/check.js",
+    "verify": "node harness/verify.js",
+    "verify:phase1": "node harness/verify.js --phase1",
+    "verify:phase2": "node harness/verify.js --phase2"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "pg": "^8.16.3"
+  }
+}

@@ -1,0 +1,77 @@
+name: aptos-p1
+x-app: &app
+  image: aptos-p1:local
+  build: .
+  environment:
+    DATABASE_URL: postgres://aptos_local:aptos_local_password@db:5432/aptos_local
+    PAYMENT_URL: http://payment:4000
+  depends_on:
+    db:
+      condition: service_healthy
+    migrate:
+      condition: service_completed_successfully
+    payment:
+      condition: service_healthy
+services:
+  payment:
+    image: aptos-p1:local
+    build: .
+    command: ["node", "harness/payment-provider.js"]
+    environment:
+      DATABASE_URL: postgres://aptos_local:aptos_local_password@db:5432/aptos_local
+      PORT: "4000"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    stop_grace_period: 40s
+  db:
+    image: postgres:18.1-bookworm
+    environment:
+      POSTGRES_USER: aptos_local
+      POSTGRES_PASSWORD: aptos_local_password
+      POSTGRES_DB: aptos_local
+    volumes:
+      - inventory_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aptos_local -d aptos_local"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  migrate:
+    image: aptos-p1:local
+    build: .
+    command: ["node", "src/migrate.js"]
+    environment:
+      DATABASE_URL: postgres://aptos_local:aptos_local_password@db:5432/aptos_local
+    depends_on:
+      db:
+        condition: service_healthy
+  api1:
+    <<: *app
+    ports: ["127.0.0.1:3001:3000"]
+    healthcheck: &api-health
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    stop_grace_period: 40s
+  api2:
+    <<: *app
+    ports: ["127.0.0.1:3002:3000"]
+    healthcheck: *api-health
+    stop_grace_period: 40s
+  seed:
+    <<: *app
+    profiles: ["tools"]
+    command: ["node", "harness/seed.js"]
+  check:
+    <<: *app
+    profiles: ["tools"]
+    command: ["node", "harness/check.js"]
+volumes:
+  inventory_data:
