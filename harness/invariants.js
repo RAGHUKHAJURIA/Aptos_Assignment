@@ -1,4 +1,4 @@
-import { transaction } from '../src/db.js';
+import { transaction } from '../src/config/database.js';
 export async function checkInvariants(pool) {
   return transaction(pool, async client => {
     // All checks see one snapshot, including when the expiry workers are active.
@@ -45,12 +45,17 @@ export async function checkInvariants(pool) {
       ) a USING(node_id,sku_id) WHERE i.sold<>COALESCE(a.quantity,0)`)).rows;
     failures.push(...sold.map(row=>({violation:'SOLD_ALLOCATION',...row})));
     const allocations = (await client.query(`
-      SELECT o.id AS order_id,COALESCE(l.node_id,s.node_id) AS node_id,COALESCE(l.sku_id,s.sku_id) AS sku_id
-      FROM (SELECT * FROM orders WHERE state='CONFIRMED') o
-      JOIN reservation_lines l ON l.reservation_id=o.reservation_id
-      FULL JOIN shipment_lines s ON s.order_id=o.id AND s.node_id=l.node_id AND s.sku_id=l.sku_id
-      WHERE o.id IS NULL OR s.order_id IS NULL OR l.quantity<>s.quantity`)).rows;
-    failures.push(...allocations.map(row=>({violation:'SHIPMENT_HELD_LINES',...row})));
+      WITH held AS (SELECT o.id AS order_id,l.sku_id,sum(l.quantity) AS quantity FROM orders o
+        JOIN reservation_lines l ON l.reservation_id=o.reservation_id WHERE o.state='CONFIRMED'
+        GROUP BY o.id,l.sku_id),
+      shipped AS (SELECT o.id AS order_id,s.sku_id,sum(s.quantity) AS quantity FROM orders o
+        JOIN shipment_lines s ON s.order_id=o.id WHERE o.state='CONFIRMED'
+        GROUP BY o.id,s.sku_id)
+      SELECT COALESCE(h.order_id,s.order_id) AS order_id,COALESCE(h.sku_id,s.sku_id) AS sku_id,
+        COALESCE(h.quantity,0)::text AS held_quantity,COALESCE(s.quantity,0)::text AS shipped_quantity
+      FROM held h FULL JOIN shipped s USING(order_id,sku_id)
+      WHERE h.quantity IS DISTINCT FROM s.quantity`)).rows;
+    failures.push(...allocations.map(row=>({violation:'SHIPMENT_CART_QUANTITY',...row})));
     const orderFailures = (await client.query(`
       SELECT o.id AS order_id,o.state,r.state AS reservation_state FROM orders o
       JOIN reservations r ON r.id=o.reservation_id
@@ -64,6 +69,8 @@ export async function checkInvariants(pool) {
          OR (o.state IN ('PAID','REFUND_PENDING','REFUNDED') AND e.charge_id IS NULL)
          OR (o.state='REFUNDED' AND f.id IS NULL)
          OR (o.state='CONFIRMED' AND EXISTS (SELECT 1 FROM mock_provider.refunds refunded WHERE refunded.charge_id=o.charge_id))
+         OR (o.state IN ('PAYMENT_DECLINED','PAYMENT_FAILED','REFUNDED') AND
+             EXISTS (SELECT 1 FROM shipment_lines shipped WHERE shipped.order_id=o.id))
          OR (o.state='PAYMENT_DECLINED' AND (c.outcome IS DISTINCT FROM 'DECLINED' OR e.charge_id IS NOT NULL))
          OR (o.state='PAYMENT_FAILED' AND (c.outcome IS DISTINCT FROM 'NO_CHARGE' OR e.charge_id IS NOT NULL))
          OR (e.charge_id IS NOT NULL AND (e.amount<>o.amount OR e.order_id<>o.id))

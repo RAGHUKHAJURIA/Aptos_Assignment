@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { transaction } from './db.js';
-import { planHold, HttpError } from './cart.js';
+import { transaction } from '../config/database.js';
+import { planHold } from '../services/cart-service.js';
+import { HttpError } from '../errors/http-error.js';
 class StalePlan extends Error {}
 const shortage = { status: 409, body: { error: { code: 'OUT_OF_STOCK', message: 'The entire cart cannot be held.' } } };
 export async function reserve(pool, cart) {

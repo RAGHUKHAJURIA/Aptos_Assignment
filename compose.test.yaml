@@ -77,3 +77,19 @@ services:
         condition: service_healthy
       api2:
         condition: service_healthy
+  acceptance:
+    image: aptos-p1-test:local
+    build: .
+    command: ["node", "harness/full-acceptance.js"]
+    user: "0:0"
+    environment:
+      DATABASE_URL: postgres://aptos_test:aptos_test_password@db:5432/aptos_phase1_test
+      PHASE1_TEST: "1"
+      CHECKOUT_TEST_HOOKS: "1"
+      RESULTS_DIR: /results
+    volumes: ["./verification:/results"]
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully

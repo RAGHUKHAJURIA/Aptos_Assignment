@@ -53,7 +53,7 @@ services:
         condition: service_healthy
   api1:
     <<: *app
-    ports: ["127.0.0.1:3001:3000"]
+    ports: ["127.0.0.1:${API1_PORT:-3001}:3000"]
     healthcheck: &api-health
       test: ["CMD", "node", "-e", "fetch('http://localhost:3000/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 2s
@@ -62,7 +62,7 @@ services:
     stop_grace_period: 40s
   api2:
     <<: *app
-    ports: ["127.0.0.1:3002:3000"]
+    ports: ["127.0.0.1:${API2_PORT:-3002}:3000"]
     healthcheck: *api-health
     stop_grace_period: 40s
   seed:

@@ -1,10 +1,10 @@
 import test,{before,after,afterEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {createPool} from '../src/db.js';
+import {createPool} from '../src/config/database.js';
 import {fixture,inventorySnapshot,poll,requireTestDatabase} from '../harness/fixtures.js';
 import {checkInvariants} from '../harness/invariants.js';
-import {applyResult} from '../src/saga.js';
+import {applyResult} from '../src/models/checkout-model.js';
 
 const pool=createPool();
 const urls=process.env.API_URLS.split(',');

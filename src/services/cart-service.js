@@ -1,7 +1,5 @@
 import { createHash } from 'node:crypto';
-export class HttpError extends Error {
-  constructor(status, code, message) { super(message); this.status = status; this.code = code; }
-}
+import { HttpError } from '../errors/http-error.js';
 export const MAX_QUANTITY = 2147483647;
 export function normalizeCart(body, key) {
   if (typeof key !== 'string' || !key.trim() || key.length > 200)

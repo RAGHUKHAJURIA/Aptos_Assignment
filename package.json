@@ -15,7 +15,11 @@
     "check": "node harness/check.js",
     "verify": "node harness/verify.js",
     "verify:phase1": "node harness/verify.js --phase1",
-    "verify:phase2": "node harness/verify.js --phase2"
+    "verify:phase2": "node harness/verify.js --phase2",
+    "verify:phase3": "node harness/verify.js --phase3",
+    "verify:crash": "node harness/verify.js --crash",
+    "compare": "node harness/compare.js",
+    "verify:full": "node harness/full-acceptance.js"
   },
   "dependencies": {
     "express": "^5.1.0",

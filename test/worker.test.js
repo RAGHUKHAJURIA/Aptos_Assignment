@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startExpiryWorker } from '../src/expiry.js';
+import { startExpiryWorker } from '../src/workers/expiry-worker.js';
 import { poll } from '../harness/fixtures.js';
 test('worker logs a failed sweep, retries, never overlaps, and drains on stop', {timeout:5000}, async () => {
   let attempts=0, active=0, maximum=0, released=0;

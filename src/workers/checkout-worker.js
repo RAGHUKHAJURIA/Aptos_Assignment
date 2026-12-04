@@ -1,5 +1,6 @@
-import { claimWork, applyResult } from './saga.js';
-import { providerCall } from './payment-client.js';
+import { claimWork, applyResult } from '../models/checkout-model.js';
+import { providerCall } from '../integrations/payment-client.js';
+import { readAllocationProposal } from '../models/allocation-model.js';
 
 export function startCheckoutWorker(pool, {replica, url, leaseMs=10000, timeoutMs=1500, intervalMs=100, capacity=2, afterProvider}={}) {
   if (!url) throw new Error('PAYMENT_URL is required');
@@ -13,6 +14,7 @@ export function startCheckoutWorker(pool, {replica, url, leaseMs=10000, timeoutM
       // Claim transaction has committed. No database client is held during provider I/O.
       const outcome=await providerCall(claim,{url,timeoutMs});
       if (afterProvider) await afterProvider(claim,outcome,controller.signal);
+      if (claim.state==='PAID') outcome.proposal=await readAllocationProposal(pool,claim);
       await applyResult(pool,claim,outcome,Math.min(2000,100*2**Math.min(claim.attempts,5)));
     } catch(error) {
       // Leave durable work and its lease intact. A later claimant retries safely.

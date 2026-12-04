@@ -1,7 +1,7 @@
-import { createPool } from './db.js';
+import { createPool } from './config/database.js';
 import { createApp } from './app.js';
-import { startExpiryWorker } from './expiry.js';
-import { startCheckoutWorker } from './checkout-worker.js';
+import { startExpiryWorker } from './workers/expiry-worker.js';
+import { startCheckoutWorker } from './workers/checkout-worker.js';
 import { randomUUID } from 'node:crypto';
 const pool = createPool();
 const replica=process.env.REPLICA_ID ||= randomUUID();

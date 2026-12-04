@@ -1,4 +1,4 @@
-import { createPool } from '../src/db.js';
+import { createPool } from '../src/config/database.js';
 import { requireTestDatabase, poll } from './fixtures.js';
 import { startReplica, stopReplica, runNode } from './processes.js';
 const replicas = [];
@@ -22,9 +22,12 @@ try {
   for (const url of urls.split(',')) await poll(async () => {
     try { return (await fetch(url + '/ready', { signal: AbortSignal.timeout(1000) })).ok; } catch { return false; }
   });
-  const phase1=['test/unit.test.js','test/worker.test.js','test/integration.test.js'];
+  const phase1=['test/unit.test.js','test/worker.test.js','test/integration.test.js','test/readiness.test.js'];
   const phase2=['test/checkout.test.js','test/recovery.test.js'];
-  const files=process.argv.includes('--phase1')?phase1:process.argv.includes('--phase2')?phase2:[...phase1,...phase2];
+  const phase3=['test/allocation.unit.test.js','test/allocation.integration.test.js','test/comparison.test.js'];
+  const files=process.argv.includes('--crash')?['test/recovery.test.js']:
+    process.argv.includes('--phase1')?phase1:process.argv.includes('--phase2')?phase2:
+    process.argv.includes('--phase3')?phase3:[...phase1,...phase2,...phase3];
   await runNode(['--test','--test-concurrency=1','--test-timeout=120000',...files],
     { ...process.env, API_URLS: urls });
   await runNode(['harness/check.js']);

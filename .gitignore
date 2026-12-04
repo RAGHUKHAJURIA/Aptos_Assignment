@@ -2,3 +2,4 @@ node_modules/
 .local-pg/
 *.log
 .env
+verification/

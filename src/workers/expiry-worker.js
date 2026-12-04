@@ -1,4 +1,4 @@
-import { transaction } from './db.js';
+import { transaction } from '../config/database.js';
 export async function releaseOneExpired(pool) {
   return transaction(pool, async client => {
     // Reservation first, then stock; checkout must use the same order.

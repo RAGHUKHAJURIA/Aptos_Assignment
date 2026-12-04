@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeCart, planHold } from '../src/cart.js';
+import { normalizeCart, planHold } from '../src/services/cart-service.js';
 test('normalization merges, sorts, and rejects invalid quantities and totals', () => {
   const cart = normalizeCart({ lines: [{ skuId:'B',quantity:1 },{ skuId:'A',quantity:1 },{ skuId:'A',quantity:2 }] }, 'key');
   assert.deepEqual(cart.lines, [{skuId:'A',quantity:3},{skuId:'B',quantity:1}]);

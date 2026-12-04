@@ -1,7 +1,7 @@
 import express from 'express';
 import { randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { createPool, transaction } from '../src/db.js';
+import { createPool, transaction } from '../src/config/database.js';
 import { requireTestDatabase } from './fixtures.js';
 
 const pool=createPool(process.env.PROVIDER_DATABASE_URL || process.env.DATABASE_URL);

@@ -1,5 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
-import { createPool, transaction } from './db.js';
+import { createPool, transaction } from './config/database.js';
 const pool = createPool();
 try {
   await transaction(pool, async client => {

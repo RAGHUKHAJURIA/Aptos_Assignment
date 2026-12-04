@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { transaction } from '../src/db.js';
+import { transaction } from '../src/config/database.js';
 export async function requireTestDatabase(pool) {
   if (process.env.PHASE1_TEST !== '1') throw new Error('Set PHASE1_TEST=1 only for an isolated test database.');
   const { rows } = await pool.query('SELECT current_database() AS name');
@@ -14,7 +14,10 @@ export async function fixture(pool, rows) {
   const sku = id => prefix + '-' + id;
   await transaction(pool, async client => {
     for (const r of rows) {
-      await client.query('INSERT INTO fulfilment_nodes VALUES ($1) ON CONFLICT DO NOTHING', [node(r.node)]);
+      await client.query('INSERT INTO fulfilment_nodes(id) VALUES ($1) ON CONFLICT DO NOTHING', [node(r.node)]);
+      await client.query(`INSERT INTO node_distances(destination_id,node_id,distance_km) VALUES ('DEFAULT',$1,$2)
+        ON CONFLICT (destination_id,node_id) DO NOTHING`,
+        [node(r.node),r.distanceKm ?? 100]);
       await client.query('INSERT INTO skus VALUES ($1) ON CONFLICT DO NOTHING', [sku(r.sku)]);
       await client.query('INSERT INTO inventory(node_id,sku_id,initial,available,safety_stock) VALUES ($1,$2,$3,$3,$4)',
         [node(r.node), sku(r.sku), r.stock, r.safety ?? 0]);
