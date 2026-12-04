@@ -1,0 +1,581 @@
+{
+  "info": {
+    "name": "Aptos P1 - local API walkthrough",
+    "description": "Run Normal API in numbered order. Collection variables work without a Postman environment. Create reservation saves reservationId; checkout saves orderId. Isolated scenarios require the separate review profile. Never run the whole collection as a bulk load test; use the CLI acceptance harness.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Normal API - run in order",
+      "item": [
+        {
+          "name": "01 - Replica A identity",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiA}}/",
+            "description": "Identifies API replica A."
+          }
+        },
+        {
+          "name": "02 - Replica B identity",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiB}}/",
+            "description": "Identifies API replica B."
+          }
+        },
+        {
+          "name": "03 - Replica A readiness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiA}}/ready",
+            "description": ""
+          }
+        },
+        {
+          "name": "04 - Replica B readiness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiB}}/ready",
+            "description": ""
+          }
+        },
+        {
+          "name": "05 - Inventory",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiA}}/inventory?skuId=SKU-B&limit=10&offset=0",
+            "description": "Read current counters; SKU-B is in the repeat-safe demo seed."
+          }
+        },
+        {
+          "name": "06 - Create reservation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{reserveKey}}"
+              }
+            ],
+            "url": "{{apiA}}/reservations",
+            "description": "Creates a fresh key, then stores the real reservationId in collection variables. Send before checkout.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": [\n    {\n      \"skuId\": \"SKU-B\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"reserveKey\", \"reserveKey-\" + pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "if (pm.response.code === 201 && data.reservationId) pm.collectionVariables.set(\"reservationId\", data.reservationId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "07 - Replay reservation on B",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{reserveKey}}"
+              }
+            ],
+            "url": "{{apiB}}/reservations",
+            "description": "Same key and body as request 06; returns the original result.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": [\n    {\n      \"skuId\": \"SKU-B\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "08 - Read reservation",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiB}}/reservations/{{reservationId}}",
+            "description": ""
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "if (data.order && data.order.id) pm.collectionVariables.set(\"orderId\", data.order.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "09 - Checkout on B",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{checkoutKey}}"
+              }
+            ],
+            "url": "{{apiB}}/checkout",
+            "description": "Send after request 06. Normal payment mock may approve, decline, or reconcile a timeout. A 503 means retry with the same key.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reservationId\": \"{{reservationId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"checkoutKey\", \"checkoutKey-\" + pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "if (data.orderId) pm.collectionVariables.set(\"orderId\", data.orderId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "10 - Replay checkout on A",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{checkoutKey}}"
+              }
+            ],
+            "url": "{{apiA}}/checkout",
+            "description": "Same key and body as request 09; no additional charge or order.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reservationId\": \"{{reservationId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "if (data.orderId) pm.collectionVariables.set(\"orderId\", data.orderId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "11 - Read order",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{apiA}}/orders/{{orderId}}",
+            "description": "Shows persisted state, shipment lines, and timeline."
+          }
+        },
+        {
+          "name": "12 - UI health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{ui}}/health",
+            "description": ""
+          }
+        }
+      ]
+    },
+    {
+      "name": "Expected errors - optional",
+      "item": [
+        {
+          "name": "Missing reservation key - 400",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{apiA}}/reservations",
+            "description": "No Idempotency-Key header: INVALID_REQUEST. Does not change stock.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": [\n    {\n      \"skuId\": \"SKU-B\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Invalid checkout UUID - 400",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{invalidKey}}"
+              }
+            ],
+            "url": "{{apiB}}/checkout",
+            "description": "Reproduces the validation error from the screenshot; use a real UUID for checkout.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reservationId\": \"PASTE-RESERVATION-UUID-HERE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"invalidKey\", \"invalidKey-\" + pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Whole-cart shortage - 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{shortageKey}}"
+              }
+            ],
+            "url": "{{apiA}}/reservations",
+            "description": "OUT_OF_STOCK; no partial hold.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": [\n    {\n      \"skuId\": \"SKU-B\",\n      \"quantity\": 999999\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"shortageKey\", \"shortageKey-\" + pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Changed cart under reserve key - 409",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{reserveKey}}"
+              }
+            ],
+            "url": "{{apiB}}/reservations",
+            "description": "Send after request 06: IDEMPOTENCY_CONFLICT.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": [\n    {\n      \"skuId\": \"SKU-B\",\n      \"quantity\": 2\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Isolated scenario profile - optional",
+      "item": [
+        {
+          "name": "Scenario status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": "{{scenario}}/api/a/__demo/scenario",
+            "description": "Only exists in the isolated scenario profile."
+          }
+        },
+        {
+          "name": "Create deterministic test hold",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{scenarioReserveKey}}"
+              }
+            ],
+            "url": "{{scenario}}/api/a/reservations",
+            "description": "Requires review-seed in isolated scenario profile.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"lines\": [\n    {\n      \"skuId\": \"REVIEW-COMP\",\n      \"quantity\": 1\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"scenarioReserveKey\", \"scenarioReserveKey-\" + pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const data = pm.response.json();",
+                  "if (pm.response.code === 201 && data.reservationId) pm.collectionVariables.set(\"scenarioReservationId\", data.reservationId);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Force decline for test hold",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{scenario}}/api/b/__demo/scenario",
+            "description": "Test-only fixture control. Must be sent before deterministic checkout.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reservationId\": \"{{scenarioReservationId}}\",\n  \"mode\": \"decline\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "Checkout deterministic decline",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{scenarioCheckoutKey}}"
+              }
+            ],
+            "url": "{{scenario}}/api/a/checkout",
+            "description": "Returns 409 PAYMENT_DECLINED; stock is released.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reservationId\": \"{{scenarioReservationId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set(\"scenarioCheckoutKey\", \"scenarioCheckoutKey-\" + pm.variables.replaceIn(\"{{$guid}}\"));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "apiA",
+      "value": "http://localhost:3401",
+      "description": "Replica A in this workspace; use http://localhost:3001 in a fresh checkout without .env override."
+    },
+    {
+      "key": "apiB",
+      "value": "http://localhost:3402",
+      "description": "Replica B in this workspace; use http://localhost:3002 in a fresh checkout without .env override."
+    },
+    {
+      "key": "ui",
+      "value": "http://localhost:3100",
+      "description": "Separate reviewer UI."
+    },
+    {
+      "key": "scenario",
+      "value": "http://localhost:3110",
+      "description": "Isolated scenario profile only."
+    },
+    {
+      "key": "reserveKey",
+      "value": "",
+      "description": "Filled by Postman scripts when needed."
+    },
+    {
+      "key": "reservationId",
+      "value": "",
+      "description": "Filled by Postman scripts when needed."
+    },
+    {
+      "key": "checkoutKey",
+      "value": "",
+      "description": "Filled by Postman scripts when needed."
+    },
+    {
+      "key": "orderId",
+      "value": "",
+      "description": "Filled by Postman scripts when needed."
+    },
+    {
+      "key": "scenarioReserveKey",
+      "value": "",
+      "description": "Filled by Postman scripts when needed."
+    },
+    {
+      "key": "scenarioReservationId",
+      "value": "",
+      "description": "Filled by Postman scripts when needed."
+    },
+    {
+      "key": "scenarioCheckoutKey",
+      "value": "",
+      "description": "Filled by Postman scripts when needed."
+    },
+    {
+      "key": "invalidKey",
+      "value": "",
+      "description": "Filled by Postman scripts when needed."
+    },
+    {
+      "key": "shortageKey",
+      "value": "",
+      "description": "Filled by Postman scripts when needed."
+    }
+  ]
+}
