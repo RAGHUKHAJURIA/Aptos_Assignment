@@ -71,16 +71,96 @@ Then reserve `{"lines":[{"skuId":"MY-SKU","quantity":2}]}` with a new key. Expec
 
 To see the safety limit immediately on a fresh custom row, request 9 units: `POST /reservations` with `{"lines":[{"skuId":"MY-SKU","quantity":9}]}` and a fresh key returns `409 OUT_OF_STOCK`; all 10 available units stay unchanged.
 
-## Test each requirement and worked example
+## See your database
 
-Run the quick regression suite in a **separate test Compose project**. It creates its own temporary PostgreSQL data and does not clear the ordinary stack:
+With the normal stack running, open PostgreSQL from the project root (no host PostgreSQL installation needed):
+
+```powershell
+docker compose exec db psql -U aptos_local -d aptos_local
+```
+
+Inside `psql`, type `\dt` to list tables, `SELECT * FROM inventory ORDER BY node_id,sku_id;` to inspect stock, and `\q` to leave. Or run this one command from PowerShell:
+
+```powershell
+docker compose exec -T db psql -U aptos_local -d aptos_local -c "SELECT node_id,sku_id,initial,sold,reserved,available,safety_stock,(sold+reserved+available=initial) AS conserved,(available>=safety_stock) AS safety_ok FROM inventory ORDER BY node_id,sku_id;"
+```
+
+Both final columns should show `t` on every row. `sold + reserved + available = initial` means units cannot appear or disappear; `available >= safety_stock` protects each node's minimum. The normal demo has **2 SKUs**, so it does not show the 50-SKU load fixture. To view recent orders, run `docker compose exec -T db psql -U aptos_local -d aptos_local -c "SELECT id,state,reservation_id FROM orders LIMIT 10;"`. The React **Inventory** page at <http://localhost:3100> shows the same live counters.
+
+## Tests
+
+Run these in order from the repository root. The test Compose projects have their **own temporary database**; they do not alter your normal demo database or require stopping its server.
+
+**1. Check your live data.**
+
+```powershell
+docker compose run --rm check
+```
+
+Expected: `All Phase 1 to 3 invariants hold.` This checks stock conservation, safety stock, active holds, confirmed shipments, orders, and provider effects at one database snapshot. If it fails, it prints the affected node/SKU or order.
+
+**2. Run quick regressions** (both replicas, real PostgreSQL, payment, expiry, allocation, replay, and a deterministic crash):
 
 ```powershell
 docker compose -p aptos-p1-tests -f compose.test.yaml run --build --rm tests
 docker compose -p aptos-p1-tests -f compose.test.yaml down --volumes
 ```
 
-The runner checks both replicas, runs Node tests against real PostgreSQL and the provider, then runs the invariant checker. To isolate a phase, use `docker compose -p aptos-p1-tests -f compose.test.yaml run --build --rm tests npm run verify:phase1` (or `verify:phase2`, `verify:phase3`). The deterministic crash-only command is `docker compose -p aptos-p1-tests -f compose.test.yaml run --build --rm tests npm run verify:crash`. Run `docker compose run --rm check` on the ordinary stack to check its durable invariants.
+Expected: `# tests 48`, `# pass 48`, `# fail 0`, and `All Phase 1 to 3 invariants hold.` To isolate a phase, use `docker compose -p aptos-p1-tests -f compose.test.yaml run --build --rm tests npm run verify:phase1` (or `verify:phase2`, `verify:phase3`). The crash-only command is `docker compose -p aptos-p1-tests -f compose.test.yaml run --build --rm tests npm run verify:crash`.
+
+**3. Run the full acceptance workload.** This includes the quick regressions and takes roughly 7–8 minutes because it waits six real minutes after killing a replica:
+
+```powershell
+docker compose -p aptos-p1-accept -f compose.test.yaml run --build --rm acceptance
+```
+
+Expected: a final `ACCEPTANCE RESULT` line and exit code 0. A failed criterion prints `ACCEPTANCE FAILED` and exits nonzero. The harness seeds **50 SKUs, 200 node/SKU rows, and 1,200 sellable units**. It makes **5,000 checkout HTTP calls** at a configured maximum of 64 simultaneous calls; it does **not** start 5,000 calls at the same instant. It also makes 5,000 shopper reservation attempts, many of which correctly run out of stock. All calls, retries, and outcomes are counted separately in the report. The harness kills one of its **isolated API replicas** after a provider charge; your normal UI and replicas stay running. It checks cleanup 360 seconds after the kill.
+
+**4. Read the saved result** in PowerShell. The run writes `verification/acceptance-results.json` and an operation ledger:
+
+```powershell
+$r = Get-Content .\verification\acceptance-results.json -Raw | ConvertFrom-Json
+$r.initialInventory.rows | Format-Table nodeId,skuId,initial,safetyStock,sellable
+[pscustomobject]@{
+  seed=$r.seed; stockRows=$r.initialInventory.rows.Count; initialSellable=$r.initialInventory.sellable
+  checkoutCalls=$r.checkout.initialHttpCalls; validHoldCheckouts=$r.checkout.validHoldOriginals
+  duplicateCheckoutCalls=$r.checkout.sameKeyDuplicates; peakConcurrency=$r.checkout.peakConcurrency
+  unresolved=$r.checkout.unresolved; replayKeys=$r.replay.keys; replayMismatches=$r.replay.mismatches
+  replayChangedState=(-not $r.replay.durableStateUnchanged); killedSignal=$r.crash.signal
+  recoveredOrders=$r.crash.recovered.orders; chargeEffects=$r.crash.recovered.effects
+  secondsSinceKill=$r.cleanup.secondsSinceKill; reservedAtSixMinutes=$r.cleanup.reserved
+  invariants=$r.final.invariants; optimizerSplit=$r.benchmark.optimized.splitRate
+  greedySplit=$r.benchmark.greedy.splitRate
+} | Format-List
+```
+
+The 200 printed rows are the **initial** load fixture. The load database is temporary; its **final** per-row checks are run by `harness/invariants.js` and summarized as `invariants = PASS`. The final stock check also matches sold counters to confirmed shipment rows. The allocation integration tests verify that proposed plans are rechecked against available stock under row locks before commit; a final balance by itself would not prove that timing.
+
+**5. Run the allocation comparison alone**, if you want its printed split rates without the full load run:
+
+```powershell
+docker run --rm -v "${PWD}:/app" -w /app node:22.22.0-bookworm-slim node harness/compare.js
+```
+
+**6. Remove only the disposable acceptance project** after inspecting its report. The saved JSON report remains in `verification/`.
+
+```powershell
+docker compose -p aptos-p1-accept -f compose.test.yaml down --volumes
+```
+
+### What each acceptance check proves
+
+| Requirement | Where to look after step 3 |
+| --- | --- |
+| 50 SKUs, about 1,200 sellable units, 5,000 checkout calls | `initialInventory.rows` (200 rows), `initialInventory.sellable`, `checkout.initialHttpCalls`, `checkout.peakConcurrency` |
+| `sold + reserved + available = initial` and safety stock at every row | `final.invariants = PASS`; step 1 SQL shows each live demo row |
+| No order allocated without stock | `final.invariants = PASS` cross-checks sold units and shipments; `test/allocation.integration.test.js` tests fresh stock validation during competing checkouts |
+| 500 random key replays preserve responses and effects | `replay.keys = 500`, `replay.mismatches = 0`, `replay.durableStateUnchanged = true` |
+| Replica killed during checkout, survivor completes it | `crash.signal = SIGKILL`, `crash.recovered.orders = 1`, `crash.recovered.effects = 1` |
+| Six-minute cleanup | `cleanup.secondsSinceKill >= 360`, `cleanup.reserved = 0`, `final.invariants = PASS` |
+| Allocation no worse than greedy, strictly better for Level 2 | `benchmark.optimized.splitRate <= benchmark.greedy.splitRate`; strict `<` is the Level 2 result |
+
+### Worked examples
 
 | Assessment behavior / worked example | Expected result | Check |
 | --- | --- | --- |
@@ -108,18 +188,34 @@ Open <http://localhost:3110>. This profile has isolated approval, decline, unkno
 
 ### Allocation comparison and full acceptance
 
-The benchmark needs no database: `docker run --rm -v "${PWD}:/app" -w /app node:22.22.0-bookworm-slim node harness/compare.js`. Both planners use identical independent fixtures and exclude infeasible carts. The optimizer ranks fewest shipping nodes, then shortest sum of node distances in kilometres, then stable node IDs. Search stops after 10,000 states; a feasible original hold is the fallback, and a budget-limited result does not claim optimality.
-
-For full acceptance, run the **separate** project below. Allow roughly 7–8 minutes because it measures six real minutes after the replica kill. It exits nonzero if a required check fails and writes a JSON report in `verification/`.
-
-```powershell
-docker compose -p aptos-p1-accept -f compose.test.yaml run --build --rm acceptance
-docker compose -p aptos-p1-accept -f compose.test.yaml down --volumes
-```
+The step 5 benchmark uses identical independent fixtures and excludes infeasible carts. The optimizer ranks fewest shipping nodes, then shortest sum of node distances in kilometres, then stable node IDs. Search stops after 10,000 states; a feasible original hold is the fallback, and a budget-limited result does not claim optimality.
 
 The runner seeds 50 SKUs and 1,200 sellable units, makes 5,000 shopper reservation attempts, then **5,000 checkout HTTP calls** (valid-hold originals plus same-key duplicates, counted separately). It checks 500 random key replays, kills one replica at an observable post-charge barrier, waits six minutes without new holds, then checks zero reserved units and all invariants. See `harness/full-acceptance.js` and the generated report for the exact mix, concurrency, retries, and timing.
 
-**Recorded prior run** (local generated `verification/acceptance-results.json`, seed 41329): 426 holds and 4,574 stock shortages; 384 distinct valid-hold checkout requests plus 4,616 same-key duplicate calls; actual checkout peak concurrency 64; 500 replayed keys with 0 mismatches; post-charge `SIGKILL` recovered with one charge effect and one order; reserved stock 0 at 360 seconds. Benchmark: optimizer 1/8 split carts (12.5%, 9 shipments), greedy 7/8 (87.5%, 15 shipments), one infeasible cart excluded, zero budget-limited searches. These are recorded measurements; rerun for your own results.
+## Results After Running the Acceptance Harness
+
+Latest saved run: **2026-12-04**, seed **41329**, from `verification/acceptance-results.json`. All **48 regression tests passed**; **0 failed, 0 skipped**. The checkout workload made **5,000 total HTTP calls** with a measured peak of **64 simultaneous calls**; it did not run 5,000 simultaneously.
+
+| Aptos P1 Definition of Done | Actual result | Verification |
+| --- | --- | --- |
+| 5,000 checkouts across 50 SKUs, about 1,200 sellable units; `sold + reserved + available = initial` for every node/SKU | 50 SKUs, 200 stock rows, 1,200 initial sellable units. 5,000 reservation requests: **416 held**, **4,584 out of stock**. 5,000 checkout calls: **375 unique**, **4,625 same-key duplicates**; **310 confirmed**, **59 declined**, **6 payment failed**, **0 unresolved** unique operations. Final invariants **PASS**; no oversell violation. | **PASS** |
+| No node below safety stock; no order allocated to a node without stock | Final stock, active-hold, and sold-versus-shipment checks passed. Contested-stock integration tests revalidate allocation under inventory locks before sale. | **PASS** |
+| Replay 500 random idempotency keys with identical responses and no new orders | **500 keys**, **0 response mismatches**; durable state, including orders and provider effects, unchanged. | **PASS** |
+| Kill one replica mid-run; after six minutes, reserved stock is zero and invariants hold | Post-charge **SIGKILL**; survivor confirmed **1 order, 1 payment effect** despite **2 submissions** with the same charge ID. At **360.01 s**: **0 reserved units**, **0 open orders**; final invariants **PASS**. | **PASS** |
+| Split-shipment rate at or below greedy; strictly below for Level 2 | Same 8 feasible fixtures: greedy **7/8 = 87.5%**, optimized **1/8 = 12.5%**; **85.71% relative reduction**. One infeasible fixture excluded; zero budget-limited searches. | **PASS, Level 2** |
+
+| Measured performance | p50 | p95 | p99 | Throughput |
+| --- | ---: | ---: | ---: | ---: |
+| Reservations (5,000 attempts) | 11 ms | 79 ms | 146 ms | ~1,810.9 requests/s over the recorded 2.761 s reservation window |
+| Checkout (5,000 HTTP calls) | 15 ms | 7,890 ms | 10,331 ms | ~96.8 calls/s over the recorded 51.656 s checkout window |
+
+Reported acceptance workload duration: **366 s** from reservation start through final checks, including the six-minute cleanup wait; regression/setup time precedes this timer. Throughput is calculated from the recorded request counts and window durations.
+
+Reproduce from the project root:
+
+```powershell
+docker compose -p aptos-p1-accept -f compose.test.yaml run --build --rm acceptance
+```
 
 ## Structure and completion levels
 
