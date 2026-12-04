@@ -2,7 +2,7 @@
 
 [Quick start, tests, and measured results](../README.md) · [Shared Postman collection](<https://raghukhajuria-2a1d3542-7774639.postman.co/workspace/Raghu-'s-Workspace~ce541091-950a-4107-8e43-4789b1f6427a/collection/47748803-0f7cc45d-cbc5-4e5b-bc4b-eba4e4f6031f?action=share&creator=47748803>) · [Local importable collection](../postman/Aptos-P1.postman_collection.json)
 
-Run all commands from the repository root. Start the ordinary stack with `docker compose up --build`. The UI is at <http://localhost:3100>. The two separate API replicas in this working copy are at <http://localhost:3401/ready> and <http://localhost:3402/ready>. Run `docker compose port api1 3000` and `docker compose port api2 3000` if you changed local port settings. PostgreSQL and the payment provider are internal to Compose.
+Run all commands from the repository root. Start the ordinary stack with `docker compose up --build`. The UI is at <http://localhost:3100>. The two separate API replicas are at <http://localhost:3401/ready> and <http://localhost:3402/ready>. PostgreSQL and the payment provider are internal to Compose.
 
 ## Project structure
 
@@ -136,7 +136,7 @@ ui/
 
 ## Public routes and sample requests
 
-Use **either** API replica for every route below. In Postman set `A` to the port from `docker compose port api1 3000` and `B` to the port from `docker compose port api2 3000`. Set **Body → raw → JSON** for POSTs and add `Content-Type: application/json` plus `Idempotency-Key: <unique-key>` in **Headers**. No bearer token is needed. The [local collection](../postman/Aptos-P1.postman_collection.json) contains ready-to-send requests and saves returned IDs as collection variables; Postman's “No environment” setting is fine.
+Use **either** API replica for every route below. In Postman set `A` to `http://localhost:3401` and `B` to `http://localhost:3402`. Set **Body → raw → JSON** for POSTs and add `Content-Type: application/json` plus `Idempotency-Key: <unique-key>` in **Headers**. No bearer token is needed. The [local collection](../postman/Aptos-P1.postman_collection.json) contains ready-to-send requests and saves returned IDs as collection variables; Postman's “No environment” setting is fine.
 
 | Route | Purpose | Postman URL and sample input | Expected result |
 | --- | --- | --- | --- |
@@ -164,8 +164,8 @@ The UI refreshes visible inventory and recent activity about every **5 seconds**
 ### Linux/macOS: every normal route with curl
 
 ```bash
-A="http://$(docker compose port api1 3000)"
-B="http://$(docker compose port api2 3000)"
+A="http://localhost:3401"
+B="http://localhost:3402"
 curl -i "$A/"
 curl -i "$A/ready"; curl -i "$B/ready"
 curl -i "$A/inventory?skuId=SKU-B&limit=10&offset=0"
@@ -191,8 +191,8 @@ curl -i "$B/orders/$OID"
 ### Windows: every normal route with PowerShell
 
 ```powershell
-$A = 'http://' + (docker compose port api1 3000).Trim()
-$B = 'http://' + (docker compose port api2 3000).Trim()
+$A = 'http://localhost:3401'
+$B = 'http://localhost:3402'
 Invoke-RestMethod "$A/"
 Invoke-RestMethod "$A/ready"; Invoke-RestMethod "$B/ready"
 Invoke-RestMethod "$A/inventory?skuId=SKU-B&limit=10&offset=0"
